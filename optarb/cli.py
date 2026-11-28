@@ -125,9 +125,14 @@ def cmd_simulate(args: argparse.Namespace) -> int:
 
 
 def market_close(now: datetime) -> datetime:
-    """4:00 pm New York time on the day of ``now``, in UTC. Holidays and half days are not handled."""
-    local = now.astimezone(NEW_YORK)
-    return local.replace(hour=16, minute=0, second=0, microsecond=0).astimezone(UTC)
+    """The regular close on the New York day of ``now``, in UTC: 4:00 pm, or 1:00 pm on an early close.
+    On a weekend or holiday it is midnight that morning, so ``--until-close`` records nothing."""
+    from optarb.tradingcal import is_trading_day, session
+
+    day = now.astimezone(NEW_YORK).date()
+    if not is_trading_day(day):
+        return datetime.combine(day, datetime.min.time(), NEW_YORK).astimezone(UTC)
+    return session(day)[1].astimezone(UTC)
 
 
 def _save_raw(payload: dict, root: str | Path, symbol: str, asof: datetime) -> Path:
@@ -259,7 +264,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     )
     print(f"SCHWAB_API_KEY set       {yn(c.api_key_set)}")
     print(f"SCHWAB_APP_SECRET set    {yn(c.app_secret_set)}")
-    age = f", {c.token_age_days:.1f} days old" if c.token_age_days is not None else ""
+    age = f", signed in {c.token_age_days:.1f} days ago" if c.token_age_days is not None else ""
     print(f"token file present       {yn(c.token_file_exists)}{age}")
     problems = c.problems()
     if problems:
@@ -477,6 +482,61 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def _plan(args: argparse.Namespace):
+    from optarb.collect import CollectPlan, parse_times
+
+    return CollectPlan(
+        symbols=tuple(args.symbols),
+        times=parse_times(args.times),
+        out=getattr(args, "out", None) or getattr(args, "store", "data/live"),
+        history_dir=None if args.no_history else args.history_dir,
+        history_symbol=args.history_symbol,
+        max_dte=args.max_dte,
+        strikes=args.strikes,
+        dividend_yield=args.dividend_yield,
+        tolerance_minutes=args.tolerance,
+        retries=args.retries,
+        save_raw=args.save_raw,
+    )
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    """Scheduled recording. ``--due`` records whatever slot is open now and exits (for cron or a timer);
+    ``--forever`` stays running and sleeps between slots. ``--plan`` prints the schedule and exits."""
+    from optarb.collect import next_wake, run_due, run_forever
+
+    plan = _plan(args)
+    if args.plan:
+        print(plan.describe())
+        print(f"next slot: {next_wake(utc_now(), plan).astimezone(NEW_YORK):%a %Y-%m-%d %H:%M} New York")
+        print(f"log: {plan.log_path}")
+        return 0
+    provider = _provider(args)
+    if args.forever:
+        run_forever(provider, plan)
+        return 0
+    run_due(provider, plan)
+    return 0
+
+
+def cmd_check_data(args: argparse.Namespace) -> int:
+    from datetime import date as _date
+
+    from optarb.datacheck import check_store
+
+    plan = None if args.no_schedule else _plan(args)
+    since = _date.fromisoformat(args.since) if args.since else None
+    rep = check_store(args.store, plan=plan, since=since)
+    text = rep.to_text(limit=args.limit)
+    print(text)
+    if args.report:
+        Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.report).write_text(text + "\n")
+    if rep.errors or (args.strict and rep.warnings):
+        return 1
+    return 0 if rep.files else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="optarb", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -594,6 +654,45 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fees", type=float, default=0.65, help="dollars per contract per leg")
     p.add_argument("--spot-scale", type=float, default=0.1, help="0.1 sizes SPX levels like XSP")
     p.set_defaults(func=cmd_vrp_study)
+
+    def plan_args(p: argparse.ArgumentParser, symbols_positional: bool = True) -> None:
+        if symbols_positional:
+            p.add_argument("symbols", nargs="*", default=["$XSP", "$SPX"], help="default $XSP $SPX")
+        else:
+            p.add_argument("--symbols", nargs="+", default=["$XSP", "$SPX"])
+        p.add_argument("--times", default="10:00,12:30,15:45", help="New York times, comma separated")
+        p.add_argument("--max-dte", type=int, default=70)
+        p.add_argument("--strikes", type=int, default=300, help="strikes each side of the money per expiry")
+        p.add_argument("--dividend-yield", type=float, default=0.0)
+        p.add_argument("--tolerance", type=int, default=20, help="minutes after a slot that still count for it")
+        p.add_argument("--retries", type=int, default=3)
+        p.add_argument("--history-dir", default="data/history")
+        p.add_argument("--history-symbol", default="$SPX")
+        p.add_argument("--no-history", action="store_true", help="don't pull daily bars after the close")
+        p.add_argument("--save-raw", action="store_true", help="also keep the raw Schwab JSON under OUT/raw")
+
+    p = sub.add_parser("collect", help="scheduled recording for months: run from cron/systemd or leave running")
+    plan_args(p)
+    p.add_argument("--out", default="data/live")
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--due", action="store_true", help="record any slot open now, then exit (cron every 5 min)")
+    mode.add_argument("--forever", action="store_true", help="stay running and sleep between slots")
+    mode.add_argument("--plan", action="store_true", help="print the schedule and the next slot, then exit")
+    p.add_argument("--source", choices=["schwab", "recorded"], default="schwab")
+    p.add_argument("--replay", default=None)
+    p.add_argument("--token-path", default=None)
+    p.add_argument("--login", action="store_true", help="allow the interactive Schwab OAuth login")
+    p.set_defaults(func=cmd_collect)
+
+    p = sub.add_parser("check-data", help="check recorded snapshots are clean and the schedule was kept")
+    p.add_argument("store", nargs="?", default="data/live")
+    plan_args(p, symbols_positional=False)
+    p.add_argument("--since", default=None, help="only snapshots on or after this New York date (YYYY-MM-DD)")
+    p.add_argument("--no-schedule", action="store_true", help="skip the missed-slot and history checks")
+    p.add_argument("--strict", action="store_true", help="exit 1 on warnings too")
+    p.add_argument("--limit", type=int, default=40, help="detail lines to print")
+    p.add_argument("--report", default=None, help="also write the report to this file")
+    p.set_defaults(func=cmd_check_data)
 
     p = sub.add_parser("history", help="save daily price bars from Schwab to CSV (market data only)")
     p.add_argument("symbol", help="e.g. SPY or $SPX")

@@ -13,6 +13,7 @@ after a split or special dividend) are dropped, because every bound here assumes
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -173,6 +174,20 @@ class SetupCheck:
         return out
 
 
+def token_age_days(token: Path, now: float | None = None) -> float:
+    """Days since the last browser sign-in. schwab-py rewrites the token file every time it refreshes the
+    30-minute access token, so the file's mtime says nothing about the 7-day refresh token; the file's own
+    ``creation_timestamp`` does. Falls back to mtime for a file without one. Reads no secret."""
+    now = datetime.now().timestamp() if now is None else now
+    try:
+        created = json.loads(token.read_text()).get("creation_timestamp")
+        if created:
+            return (now - float(created)) / 86400.0
+    except Exception:
+        pass
+    return (now - token.stat().st_mtime) / 86400.0
+
+
 def check_setup(token_path: str | None = None) -> SetupCheck:
     try:
         import warnings
@@ -188,7 +203,7 @@ def check_setup(token_path: str | None = None) -> SetupCheck:
     token = Path(token_path or os.environ.get("SCHWAB_TOKEN_PATH", DEFAULT_TOKEN_PATH)).expanduser()
     age = None
     if token.exists():
-        age = (datetime.now().timestamp() - token.stat().st_mtime) / 86400.0
+        age = token_age_days(token)
     return SetupCheck(
         schwab_py_installed=installed,
         schwab_py_version=ver,
