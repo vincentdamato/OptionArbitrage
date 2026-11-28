@@ -14,14 +14,23 @@ Two numbers matter more than the P&L itself:
 * **Number of trades.** A short-premium book makes small gains most months and gives a lot back in a few.
   Fewer than a few dozen independent trades can't tell skill from not having met the bad month yet.
 
-What it does not model: exits before expiry, rolling, early assignment (so American chains are skipped
-unless you allow them), margin calls between entry and expiry, and mark-to-market drawdowns inside a trade.
-The equity curve is marked only when trades settle, so its drawdown understates the drawdown you'd feel.
+Exits before expiry are optional. With ``take_profit``, ``stop_loss`` or ``exit_dte`` set, every later
+snapshot of the same underlying marks each open trade at the price it could be closed for (shorts bought
+back at the ask, longs sold at the bid, commissions charged again) and closes it when a rule fires. With
+``allow_american`` the same marks also look for early assignment: a short leg in the money whose time value
+has fallen under ``assignment_extrinsic`` per share is treated as assigned, and the package is closed at
+that leg's intrinsic value and the other legs' executable prices. That is the usual way an American short
+put spread loses its remaining time value. Exits only happen on days there is a snapshot, so with weekly
+snapshots a stop can fire days late; the report says how many trades exited which way.
+
+Not modeled: rolling, margin calls, and marks between snapshots. The equity curve moves when trades close,
+so its drawdown understates the drawdown inside trades.
 """
 
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -29,9 +38,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from optarb.arbitrage import SELL
 from optarb.history import before
-from optarb.models import CONTRACT_MULTIPLIER, ExerciseStyle, OptionsChain
+from optarb.models import CONTRACT_MULTIPLIER, ExerciseStyle, OptionsChain, Right
 from optarb.strategies import Candidate, EdgeConfig, expiry_pnl, screen
+from optarb.tradingcal import NEW_YORK
 
 
 @dataclass(frozen=True)
@@ -43,6 +54,14 @@ class BacktestConfig:
     min_days_between_entries: int = 5  # calendar days
     min_history_days: int = 300
     allow_american: bool = False
+    take_profit: float | None = None  # close when P&L reaches this fraction of max gain, e.g. 0.5
+    stop_loss: float | None = None  # close when the loss reaches this multiple of the credit, e.g. 2.0
+    exit_dte: int | None = None  # close when this many calendar days or fewer are left, e.g. 1
+    assignment_extrinsic: float = 0.05  # dollars per share of time value left on an ITM short American leg
+
+    @property
+    def manages_exits(self) -> bool:
+        return self.take_profit is not None or self.stop_loss is not None or self.exit_dte is not None
 
 
 @dataclass
@@ -60,6 +79,13 @@ class Trade:
     settle_price: float | None = None
     pnl: float | None = None  # dollars, all contracts
     candidate: Candidate | None = None
+    symbol: str = ""
+    closed: date | None = None
+    exit: str = ""  # expiry, take profit, stop loss, days left, assigned
+
+    @property
+    def days_held(self) -> int | None:
+        return None if self.closed is None else (self.closed - self.entered).days
 
     def row(self) -> dict:
         return {
@@ -74,6 +100,8 @@ class Trade:
             "predicted P(profit)": round(self.predicted_pop, 3),
             "IV/forecast": None if self.iv_over_forecast is None else round(self.iv_over_forecast, 3),
             "settle": None if self.settle_price is None else round(self.settle_price, 2),
+            "closed": self.closed,
+            "exit": self.exit,
             "P&L $": None if self.pnl is None else round(self.pnl, 2),
         }
 
@@ -111,11 +139,48 @@ class BacktestResult:
             "realized / predicted": float(pnl.sum() / pred.sum()) if len(pred) and pred.sum() > 0 else None,
             "ending equity $": float(eq.iloc[-1]) if len(eq) else self.config.start_equity,
             "max drawdown (settled)": dd,
+            "median days held": float(np.median([t.days_held for t in done])) if done else None,
         }
+        for reason, n in sorted(Counter(t.exit for t in done).items()):
+            out[f"exits: {reason}"] = n
         if len(pnl) > 1:
             se = pnl.std(ddof=1) / math.sqrt(len(pnl))
             out["mean P&L t-stat"] = float(pnl.mean() / se) if se > 0 else None
         return out
+
+
+def close_value(t: Trade, chain: OptionsChain, cfg: BacktestConfig) -> tuple[float, str] | None:
+    """(P&L per package if closed now, reason) when an exit rule or an early assignment fires, else None.
+    None too when a leg is missing from this snapshot or has no offer, since the trade can't be priced then.
+    A long leg with no bid is valued at zero: it can be left to expire worthless."""
+    c = t.candidate
+    book = {(q.expiration, q.strike, q.right): q for q in chain.quotes}
+    spot = chain.underlying.mid
+    american = chain.exercise_style is ExerciseStyle.AMERICAN
+    per_share = c.entry / CONTRACT_MULTIPLIER
+    assigned = False
+    for leg in c.legs:
+        q = book.get((leg.expiration, leg.strike, leg.right))
+        if q is None or q.bid < 0 or q.ask <= 0 or q.ask < q.bid:
+            return None
+        intrinsic = max(spot - leg.strike, 0.0) if leg.right is Right.CALL else max(leg.strike - spot, 0.0)
+        if american and leg.action == SELL and intrinsic > 0 and q.mid - intrinsic < cfg.assignment_extrinsic:
+            assigned = True
+            per_share -= leg.quantity * intrinsic
+        else:
+            per_share += leg.sign * leg.quantity * (q.bid if leg.action != SELL else q.ask)
+    exit_fees = (cfg.edge.commission_per_contract + cfg.edge.fee_per_contract) * sum(leg.quantity for leg in c.legs)
+    pnl = CONTRACT_MULTIPLIER * per_share - c.costs - exit_fees
+    if assigned:
+        return pnl, "assigned"
+    days_left = (t.expiration - chain.asof.astimezone(NEW_YORK).date()).days
+    if cfg.take_profit is not None and math.isfinite(c.max_gain) and pnl >= cfg.take_profit * c.max_gain:
+        return pnl, "take profit"
+    if cfg.stop_loss is not None and c.entry > 0 and pnl <= -cfg.stop_loss * c.entry:
+        return pnl, "stop loss"
+    if cfg.exit_dte is not None and days_left <= cfg.exit_dte:
+        return pnl, "days left"
+    return None
 
 
 def run(chains: list[OptionsChain], history: pd.DataFrame, cfg: BacktestConfig | None = None) -> BacktestResult:
@@ -142,13 +207,31 @@ def run(chains: list[OptionsChain], history: pd.DataFrame, cfg: BacktestConfig |
             c = t.candidate
             per_pkg = float(expiry_pnl(c.legs, c.entry / CONTRACT_MULTIPLIER, np.array([S]), c.costs)[0])
             t.settle_price, t.pnl = S, per_pkg * t.contracts
+            t.closed, t.exit = t.expiration, "expiry"
             equity += t.pnl
             curve[pd.Timestamp(t.expiration)] = equity
+            open_trades.remove(t)
+
+    def manage(chain: OptionsChain) -> None:
+        nonlocal equity
+        american = chain.exercise_style is ExerciseStyle.AMERICAN
+        if not (cfg.manages_exits or american):
+            return
+        day = chain.asof.date()
+        for t in [t for t in open_trades if t.symbol == chain.symbol and t.entered < day <= t.expiration]:
+            hit = close_value(t, chain, cfg)
+            if hit is None:
+                continue
+            per_pkg, reason = hit
+            t.pnl, t.closed, t.exit, t.settle_price = per_pkg * t.contracts, day, reason, chain.underlying.mid
+            equity += t.pnl
+            curve[pd.Timestamp(day)] = equity
             open_trades.remove(t)
 
     for chain in chains:
         day = chain.asof.date()
         settle_through(day)
+        manage(chain)
         if chain.exercise_style is ExerciseStyle.AMERICAN and not cfg.allow_american:
             continue
         if len(open_trades) >= cfg.max_open:
@@ -179,6 +262,7 @@ def run(chains: list[OptionsChain], history: pd.DataFrame, cfg: BacktestConfig |
             best.pop,
             best.vol_ratio,
             candidate=best,
+            symbol=chain.symbol,
         )
         trades.append(t)
         open_trades.append(t)

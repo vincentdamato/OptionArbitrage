@@ -432,6 +432,10 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         risk_per_trade=args.risk,
         max_open=args.max_open,
         min_days_between_entries=args.every,
+        allow_american=args.allow_american,
+        take_profit=args.take_profit,
+        stop_loss=args.stop_loss,
+        exit_dte=args.exit_dte,
     )
     print(write_report(run(chains, load_csv(args.history), cfg), args.out))
     return 0
@@ -537,6 +541,46 @@ def cmd_check_data(args: argparse.Namespace) -> int:
     return 0 if rep.files else 2
 
 
+def cmd_import_vendor(args: argparse.Namespace) -> int:
+    """Purchased end-of-day option files to snapshots. ``--dry-run`` only reports which columns it found."""
+    from optarb import vendors
+
+    tickers = {t.strip() for t in args.tickers.split(",")} if args.tickers else None
+    total = 0
+    for f in args.files:
+        head = pd.read_csv(f, nrows=5)
+        check = vendors.check_columns(list(head.columns), args.format)
+        print(f"{f}\n{check.describe()}")
+        if not check.ok:
+            print("Not importing this file: required columns are missing.", file=sys.stderr)
+            return 2
+        if args.dry_run:
+            continue
+        written = [save(c, args.out) for c in vendors.chains(vendors.read(f, args.format, tickers), args.format)]
+        total += len(written)
+        print(f"{len(written)} snapshots into {args.out}")
+    if not args.dry_run and args.history and total:
+        from optarb.store import SnapshotStore
+
+        hist = vendors.daily_history(list(SnapshotStore(args.out).chains(args.symbol)))
+        Path(args.history).parent.mkdir(parents=True, exist_ok=True)
+        hist.to_csv(args.history)
+        print(f"{args.history}: {len(hist)} daily closes from the snapshots' own underlying (15:45, not the close)")
+    return 0
+
+
+def cmd_iv_study(args: argparse.Namespace) -> int:
+    from optarb.history import load_csv
+    from optarb.iv_study import IVStudyConfig, trades, write_report
+    from optarb.store import SnapshotStore
+
+    chains = list(SnapshotStore(args.store).chains(args.symbol))
+    cfg = IVStudyConfig(target_dte=args.dte, vol_method=args.vol_method, commission=args.commission, gate=args.gate)
+    source = ",".join(sorted({c.source for c in chains}))
+    print(write_report(trades(chains, load_csv(args.history), cfg), args.out, cfg, source))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="optarb", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -635,6 +679,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--risk", type=float, default=0.02, help="max loss per new trade, fraction of equity")
     p.add_argument("--max-open", type=int, default=4)
     p.add_argument("--every", type=int, default=5, help="calendar days between entries")
+    p.add_argument("--take-profit", type=float, default=None, help="close at this fraction of max gain, e.g. 0.5")
+    p.add_argument("--stop-loss", type=float, default=None, help="close at a loss of this multiple of the credit")
+    p.add_argument("--exit-dte", type=int, default=None, help="close with this many calendar days left")
+    p.add_argument("--allow-american", action="store_true", help="trade American chains, with early assignment")
     _add_edge_args(p)
     p.set_defaults(func=cmd_backtest)
 
@@ -693,6 +741,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=40, help="detail lines to print")
     p.add_argument("--report", default=None, help="also write the report to this file")
     p.set_defaults(func=cmd_check_data)
+
+    p = sub.add_parser("import-vendor", help="turn purchased EOD option files (Cboe DataShop, ORATS) into snapshots")
+    p.add_argument("files", nargs="+", help="CSV files (or .zip/.gz holding one CSV each)")
+    p.add_argument("--format", choices=["cboe", "orats"], required=True)
+    p.add_argument("--tickers", default="SPX,SPXW,XSP", help="underlyings to keep, comma separated")
+    p.add_argument("--out", default="data/vendor")
+    p.add_argument("--history", default=None, help="also write a close-only history CSV from the snapshots")
+    p.add_argument("--symbol", default=None, help="with --history: which underlying, e.g. $SPX")
+    p.add_argument("--dry-run", action="store_true", help="check the columns and stop")
+    p.set_defaults(func=cmd_import_vendor)
+
+    p = sub.add_parser("iv-study", help="sell ATM straddles at real IV and group the results by IV / forecast")
+    p.add_argument("store")
+    p.add_argument("--history", required=True, help="CSV of daily closes covering every expiry")
+    p.add_argument("--symbol", default=None)
+    p.add_argument("--dte", type=int, default=30)
+    p.add_argument("--vol-method", choices=["ewma", "har", "trailing"], default="ewma")
+    p.add_argument("--commission", type=float, default=0.65)
+    p.add_argument("--gate", type=float, default=1.10)
+    p.add_argument("--out", default="reports/iv-study")
+    p.set_defaults(func=cmd_iv_study)
 
     p = sub.add_parser("history", help="save daily price bars from Schwab to CSV (market data only)")
     p.add_argument("symbol", help="e.g. SPY or $SPX")

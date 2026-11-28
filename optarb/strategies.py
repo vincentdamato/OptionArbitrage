@@ -122,6 +122,8 @@ class Candidate:
     es5: float = 0.0
     atm_iv: float | None = None
     forecast_vol: float | None = None
+    short_iv: float | None = None  # mean mid IV of the short legs: what the trade actually sells
+    skew_25d: float | None = None  # 25-delta put IV minus 25-delta call IV for the expiry, vol points/100
     flags: tuple[str, ...] = ()
     passes: bool = False
     reasons: tuple[str, ...] = field(default=())
@@ -154,6 +156,14 @@ class Candidate:
             return self.atm_iv / self.forecast_vol
         return None
 
+    @property
+    def short_vol_ratio(self) -> float | None:
+        """IV sold at the short strikes over the forecast. Above the ATM ratio on a put spread because of skew;
+        the simulated distribution carries the market's own fat left tail, so this is not all edge."""
+        if self.short_iv and self.forecast_vol:
+            return self.short_iv / self.forecast_vol
+        return None
+
     def describe_legs(self) -> str:
         return "  ".join(leg.label() for leg in self.legs)
 
@@ -177,6 +187,9 @@ class Candidate:
             "ATM IV": None if self.atm_iv is None else round(self.atm_iv, 4),
             "forecast vol": None if self.forecast_vol is None else round(self.forecast_vol, 4),
             "IV/forecast": None if self.vol_ratio is None else round(self.vol_ratio, 3),
+            "short IV": None if self.short_iv is None else round(self.short_iv, 4),
+            "short IV/forecast": None if self.short_vol_ratio is None else round(self.short_vol_ratio, 3),
+            "25d skew": None if self.skew_25d is None else round(self.skew_25d, 4),
             "passes": self.passes,
             "flags": "; ".join(self.flags),
             "why not": "; ".join(self.reasons),
@@ -236,6 +249,25 @@ def _atm_iv(iv: pd.DataFrame, forward: float) -> float | None:
     return float(vals.mean()) if len(vals) else None
 
 
+def skew_25d(iv: pd.DataFrame) -> float | None:
+    """25-delta risk reversal for one expiry: put IV minus call IV, each interpolated to |delta| 0.25 from
+    out-of-the-money quotes. None when either wing has no quotes on both sides of 0.25."""
+
+    def at_25(right: str) -> float | None:
+        side = iv[(iv["right"] == right) & iv["iv"].notna() & iv["delta"].notna()]
+        d = side["delta"].abs().to_numpy(dtype=float)
+        v = side["iv"].to_numpy(dtype=float)
+        if len(d) < 2 or d.min() > 0.25 or d.max() < 0.25:
+            return None
+        order = np.argsort(d)
+        return float(np.interp(0.25, d[order], v[order]))
+
+    if iv.empty or "delta" not in iv:
+        return None
+    p, c = at_25(Right.PUT.value), at_25(Right.CALL.value)
+    return None if p is None or c is None else p - c
+
+
 def _width_ok(spot: float, a: float, b: float, cfg: EdgeConfig) -> bool:
     return 0 < abs(a - b) <= cfg.max_width_pct * spot
 
@@ -286,6 +318,18 @@ def build_candidates(chain: OptionsChain, cfg: EdgeConfig, iv_table: pd.DataFram
         }
         fwd = inputs[exp].forward
         atm = _atm_iv(sub, fwd)
+        otm = (
+            sub[
+                ((sub["right"] == Right.PUT.value) & (sub["strike"] <= fwd))
+                | ((sub["right"] == Right.CALL.value) & (sub["strike"] >= fwd))
+            ]
+            if not sub.empty
+            else sub
+        )
+        rr = skew_25d(otm)
+        iv_at = {(Right(r), float(k)): float(v) for r, k, v in zip(sub.get("right", []), sub.get("strike", []),
+                                                                    sub.get("iv", []), strict=False)
+                 if v is not None and not (isinstance(v, float) and math.isnan(v))}  # fmt: skip
         puts = chain.side(exp, Right.PUT)
         calls = chain.side(exp, Right.CALL)
         put_v = _verticals(puts, deltas, Right.PUT, spot, cfg, scfg)
@@ -298,6 +342,8 @@ def build_candidates(chain: OptionsChain, cfg: EdgeConfig, iv_table: pd.DataFram
             max_loss, max_gain = _payoff_extremes(legs, entry_ps, fees)
             if capital is None:
                 capital = max_loss
+            shorts = [iv_at.get((leg.right, leg.strike)) for leg in legs if leg.action == SELL]  # noqa: B023
+            shorts = [v for v in shorts if v is not None]
             out.append(
                 Candidate(
                     structure,
@@ -313,6 +359,8 @@ def build_candidates(chain: OptionsChain, cfg: EdgeConfig, iv_table: pd.DataFram
                     max_gain,
                     capital,
                     atm_iv=atm,  # noqa: B023
+                    short_iv=float(np.mean(shorts)) if shorts else None,
+                    skew_25d=rr,  # noqa: B023
                 )
             )
 
@@ -481,6 +529,7 @@ def expiry_summary(candidates: list[Candidate]) -> pd.DataFrame:
                 "days": c.trading_days,
                 "ATM IV": c.atm_iv,
                 "forecast vol": c.forecast_vol,
+                "25d skew": c.skew_25d,
                 "candidates": 0,
                 "passing": 0,
             },
