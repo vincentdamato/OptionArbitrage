@@ -101,8 +101,65 @@ EWMA is the screener's default because it had the lower error and almost no bias
 bias (-1.6 points) makes IV look richer against it than it is.
 
 What this supports: if ATM IV runs a few percent above a decent forecast, a held-to-expiry index straddle
-pays its costs over a long sample. What it does not show: that IV was actually that high. No historical
-option prices were available here, so the premium itself is taken from the papers above, not measured.
+pays its costs over a long sample. What it does not show: that IV was actually that high. The next run
+measures that with VIX.
+
+### 35 years on Cboe's free files: the premium was there, the gate helped a little, crashes cost several credits
+
+`optarb public-study` on Cboe's free daily VIX and SPX files, January 1991 to October 2026: 9,010 entry
+days, 430 non-overlapping 30-day trades. Each day it sells a 21-trading-day ATM straddle priced at VIX,
+and again at 0.9 x VIX, because VIX includes the put skew and so runs above ATM vol. It pays a half-spread
+of 1% of premium and settles on the S&P 500 close. The forecast is EWMA on closes up to that day. Run on
+GitHub's runners from the free files ([workflow](../.github/workflows/public-study.yml)); what the files
+are and what their terms allow is in [DATA.md](DATA.md).
+
+| Straddle priced at | VIX | 0.9 x VIX |
+|---|---|---|
+| Realized / IV, across the five IV/forecast buckets | 0.77 to 0.85 | 0.85 to 0.93 |
+| Mean P&L / credit, all entries (t, non-overlapping) | 0.235 (7.7) | 0.151 (4.6) |
+| Entries at IV/forecast >= 1.10 | 0.245 (8.8) | 0.180 (4.0) |
+| Entries at IV/forecast < 1.10 | 0.192 (4.3) | 0.099 (3.7) |
+| Weakest five years, 2020-2024 (t) | 0.133 (1.5) | 0.038 (0.1) |
+| Worst single trade, in credits | -7.8 | -8.8 |
+
+Every five-year period was positive at both prices. The 1.10 gate picked slightly better entries, and
+the gap widens once vol is marked down for skew, but entries below the gate were profitable too: the gate
+is a filter on size of edge, not the difference between making and losing money.
+
+| Entries opened inside | Mean P&L / credit (VIX, 0.9x) | Share passing the gate | Gated mean P&L / credit |
+|---|---|---|---|
+| 2008 Lehman, Sep 2008 to mid-Mar 2009 | -0.10, -0.22 | 22%, 4% | 0.05, 0.08 |
+| 2018 Q4 selloff | -0.07, -0.19 | 44%, 25% | 0.01, -0.33 |
+| 2020 Covid, mid-Feb to Apr 2020 | -0.63, -0.81 | 29%, 17% | -2.69, -4.82 |
+| 2022 bear market | 0.01, -0.10 | 51%, 29% | 0.00, 0.21 |
+
+The gate kept most entries out once a crash was under way, because the forecast jumps with realized vol.
+It did not keep out the entries made just before: in February 2020 the forecast was calm, IV looked rich
+against it, and those trades lost several times their credit. That is the case for defined risk.
+
+Cboe's strategy indexes are real rule-based SPX option strategies, priced by Cboe, gross of retail
+costs. Annual figures are from monthly returns; crash falls are from the start of each window.
+
+| Index | Since | Annual return | Annual vol | Max drawdown, peak to trough | 2008 | 2020 |
+|---|---|---|---|---|---|---|
+| S&P 500 (price) | 1975 | 9.4% | 14.9% | -56.8%, 2007-10 to 2009-03 | -47.0% | -33.6% |
+| PUT, one-month ATM put sold | 1991 | 9.2% | 10.7% | -37.1%, 2008-05 to 2009-03 | -34.6% | -28.9% |
+| WPUT, the same weekly | 2006 | 4.6% | 9.6% | -28.6%, 2008-09 to 2008-12 | -28.5% | -25.1% |
+| BXM, covered call | 2002 | 5.9% | 10.7% | -40.1%, 2007-12 to 2009-03 | -37.0% | -30.2% |
+| CNDR, one-month iron condor | 1986 | 5.3% | 7.0% | -19.8%, 1987-07 to 1987-10 | -9.5% | -11.0% |
+| BFLY, one-month iron butterfly | 1986 | 3.6% | 10.9% | -54.9%, 2009-12 to 2024-07 | -8.5% | -5.3% |
+
+Two things stand out. The defined-risk indexes fell far less in every crash (CNDR at most 13% in any
+window since 1998), which supports the screener's structures. But BFLY slid for 15 years, from 2009 to
+2024, with no single crash to blame: an iron butterfly sold every month without a filter lost about half
+its value. Entering only when VIX was at least 1.10 times the forecast helped the short-put and
+covered-call indexes (PUT 0.8% a month after gated entries, t 3.4, against 0.1%, t 0.3; BXM 0.8% against
+0.0%) and made no difference to CNDR (0.4% both) or BFLY (0.3% and 0.2%).
+
+What this supports: the index vol premium existed over 35 years at the 30-day horizon, survived an assumed
+spread and a skew haircut, and was positive in every five-year period. What it does not show: what the
+screener's own spreads, wings and exits would have made after real bid/ask, because the free files have no
+strike-by-strike quotes. That test runs on the recording.
 
 ## 2. Judgment
 
@@ -137,10 +194,9 @@ disagree.
   are not modeled.
 - **Fills.** Bid/ask fills are assumed. Wide or stale quotes, partial fills and slippage on four-leg
   orders are not.
-- **Out-of-sample after 2018.** The real-price study ends in 2018. 2020 and 2022 are not in it.
-
-A historical options data set (for example Cboe DataShop or OptionMetrics) would let the backtest run on
-real chains. Buying one is your call.
+- **Real spreads over years.** The free-data run covers 1991 to 2026, including 2020 and 2022, but with an
+  assumed spread and an ATM straddle, not the screener's own structures. Nothing here buys data: the
+  real-chain record is the recording, built forward.
 
 ## 4. Does the machinery work? Synthetic markets with a known answer
 
@@ -204,5 +260,5 @@ feel for the effect, nothing more.
   losses. A stop at 2x the credit never fired before the take-profit or the 1-day rule on seed 3.
 - **The spread of outcomes within one world is the real lesson.** With the same known 1.25 premium, two
   years of trading made anywhere from 0.1x to 1.1x the predicted EV. That is why months of recording can't
-  settle the question and years of bought history can.
+  settle the question, and why the 35-year free-data run carries most of the weight on the premium itself.
 - **With no premium, holding lost on all three seeds**, as it should.

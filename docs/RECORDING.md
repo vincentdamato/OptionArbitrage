@@ -7,8 +7,9 @@ setup, from the Schwab developer app to a check that the data is clean.
 What a few months of recording is for, and what it isn't: three months is about 63 trading days, which
 is two or three non-overlapping 30-day trades. That is far too few to tell whether the premium screener
 makes money. Recording is for checking the live pipeline, seeing real spreads and fills at your times of
-day, and building a forward record nobody can say was cherry-picked. The edge itself is tested on bought
-history (see [DATA.md](DATA.md)), which gives 15+ years in one go.
+day, and building a forward record nobody can say was cherry-picked. The premium itself is tested on 35
+years of Cboe's free VIX and strategy-index files (see [DATA.md](DATA.md)); only the recording can test the
+screener's own spreads on real quotes, and that record grows from the day you start.
 
 ## 1. Check the Schwab developer app
 
@@ -64,8 +65,8 @@ always-on desktop, a home server or a small cloud VM is better.
 
 Defaults and why:
 
-- **Times** 10:00, 12:30 and 15:45. 15:45 is the time Cboe's end-of-day files use, so recorded and bought
-  data line up. Change with `--times 10:00,15:45`.
+- **Times** 10:00, 12:30 and 15:45. 15:45 is the snapshot time most end-of-day option data uses, so your
+  recording follows the usual convention. Change with `--times 10:00,15:45`.
 - **Strikes** 150 a side, **expiries** out to 70 days, fetched in **14-day windows**: wide enough to reach
   the 10% out-of-the-money wings on SPX's 5-point strikes, split up because a full SPX chain in one request
   can be bigger than Schwab returns.
