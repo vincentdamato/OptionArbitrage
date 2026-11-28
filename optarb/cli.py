@@ -582,6 +582,33 @@ def cmd_iv_study(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fetch_public(args: argparse.Namespace) -> int:
+    from optarb.public import SOURCES, fetch
+
+    names = [n.strip().upper() for n in args.names.split(",")] if args.names else list(SOURCES)
+    res = fetch(args.out, names)
+    print(res.to_text())
+    return 0 if "VIX" in res.saved or "VIX" not in names else 1
+
+
+def cmd_public_study(args: argparse.Namespace) -> int:
+    from optarb.history import load_csv
+    from optarb.public import PublicStudyConfig, daily_trades, load_dir, spx_closes, write_report
+
+    public = load_dir(args.data)
+    if "VIX" not in public:
+        print(f"no VIX.csv in {args.data}: run optarb fetch-public first")
+        return 2
+    extra = load_csv(args.spx)["close"] if args.spx else None
+    spx, spx_source = spx_closes(public, extra)
+    cfg = PublicStudyConfig(atm_ratio=args.atm_ratio, half_spread_pct=args.half_spread, gate=args.gate)
+    loaded = "\n".join(f"{k}: {len(v):,} days, {v.index[0]:%Y-%m-%d} to {v.index[-1]:%Y-%m-%d}"
+                        for k, v in public.items())  # fmt: skip
+    df = daily_trades(spx, public["VIX"], cfg)
+    print(write_report(df, public, spx, args.out, cfg, spx_source, loaded))
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     """End to end on a synthetic market, no account needed: chains, screen, backtest with exits, IV study,
     data check. Everything written is labeled synthetic. A few minutes on a laptop."""
@@ -811,6 +838,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gate", type=float, default=1.10)
     p.add_argument("--out", default="reports/iv-study")
     p.set_defaults(func=cmd_iv_study)
+
+    p = sub.add_parser("fetch-public", help="download free Cboe VIX and strategy-index history and FRED S&P 500")
+    p.add_argument("--out", default="data/public")
+    p.add_argument("--names", default=None, help="comma separated, e.g. VIX,VIX3M,PUT; default all")
+    p.set_defaults(func=cmd_fetch_public)
+
+    p = sub.add_parser("public-study", help="the history test on free data: VIX vs forecast, crashes, Cboe indexes")
+    p.add_argument("--data", default="data/public")
+    p.add_argument("--spx", default=None, help="CSV of S&P 500 closes; default arch's 1999-2018 file plus FRED")
+    p.add_argument("--atm-ratio", type=float, default=1.0, help="ATM vol as a fraction of VIX (0.9 allows for skew)")
+    p.add_argument("--half-spread", type=float, default=0.01, help="fraction of premium paid on the sale")
+    p.add_argument("--gate", type=float, default=1.10)
+    p.add_argument("--out", default="reports/public")
+    p.set_defaults(func=cmd_public_study)
 
     p = sub.add_parser("demo", help="run everything end to end on a synthetic market (no account needed)")
     p.add_argument("--out", default="reports/demo")

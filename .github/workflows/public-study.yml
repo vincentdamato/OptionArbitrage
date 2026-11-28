@@ -1,0 +1,54 @@
+name: Public-data study
+
+# Runs the history test on free public data (Cboe's VIX and strategy-index files, FRED's S&P 500) on
+# GitHub's runner and keeps only the reports, never the data files. It runs when the study's code changes,
+# or by hand from the Actions tab once this file is on the default branch.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "optarb/public.py"
+      - ".github/workflows/public-study.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[research]"
+      - name: Download the free files
+        run: optarb fetch-public --out data/public | tee fetch.txt
+      - name: Run the study, priced at VIX and at 0.9 x VIX
+        run: |
+          optarb public-study --data data/public --out reports/public
+          optarb public-study --data data/public --atm-ratio 0.9 --out reports/public-atm90
+      - name: Summary on the run's page
+        run: |
+          {
+            echo '## Files'; echo '```'; cat fetch.txt; echo '```'
+            cat reports/public/report.md
+            echo; echo '---'; echo '# Same test with ATM vol at 0.9 x VIX'
+            cat reports/public-atm90/report.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          python - <<'PY'
+          from pathlib import Path
+          for name in ("public", "public-atm90"):
+              text = Path(f"reports/{name}/report.md").read_text()
+              for block in text.split("\n## ")[1:]:
+                  title = block.splitlines()[0].replace(",", " ").replace(":", " ")
+                  msg = block.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+                  print(f"::notice title={name} - {title[:60]}::{msg[:6000]}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-study-reports
+          path: reports/*/report.md
+          retention-days: 30
