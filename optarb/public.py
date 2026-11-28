@@ -48,6 +48,7 @@ SOURCES: dict[str, tuple[str, ...]] = {
     "VIX3M": (CBOE.format("VIX3M"), FRED.format("VXVCLS")),
     "VVIX": (CBOE.format("VVIX"),),
     "SKEW": (CBOE.format("SKEW"),),
+    "SPX": (CBOE.format("SPX"),),  # Cboe's own S&P 500 index history, where it publishes one
     "SP500": (FRED.format("SP500"),),  # FRED carries about the last 10 years only
     "PUT": (CBOE.format("PUT"),),
     "WPUT": (CBOE.format("WPUT"),),
@@ -171,12 +172,16 @@ def spx_closes(public: dict[str, pd.Series], extra: pd.Series | None = None) -> 
         labels.append(f"arch package (Yahoo Finance) {a.index[0]:%Y}-{a.index[-1]:%Y}")
     except Exception:
         a = None
-    f = public.get("SP500")
+    c = public.get("SPX")
+    if c is not None and len(c) > 5000:
+        return c.sort_index(), f"Cboe SPX {c.index[0]:%Y}-{c.index[-1]:%Y}"
+    f = public.get("SP500") if public.get("SP500") is not None else c
     if f is not None and len(f):
         if a is not None:
             f = f[f.index > a.index[-1]]
         parts.append(f)
-        labels.append(f"FRED SP500 {f.index[0]:%Y}-{f.index[-1]:%Y}" if len(f) else "")
+        src = "FRED SP500" if public.get("SP500") is not None else "Cboe SPX"
+        labels.append(f"{src} {f.index[0]:%Y}-{f.index[-1]:%Y}" if len(f) else "")
     if not parts:
         raise ValueError("no S&P 500 closes: pip install -e '.[research]', fetch SP500, or pass --spx")
     s = pd.concat(parts).sort_index()
@@ -286,7 +291,6 @@ def index_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFrame:
         s = s.dropna()
         if len(s) < 260:
             continue
-        r = np.log(s).diff().dropna()
         yrs = (s.index[-1] - s.index[0]).days / 365.25
         monthly = s.resample("ME").last().pct_change().dropna()
         rows.append(
@@ -294,7 +298,7 @@ def index_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFrame:
                 "index": name,
                 "from": f"{s.index[0]:%Y-%m-%d}",
                 "annual return": (s.iloc[-1] / s.iloc[0]) ** (1 / yrs) - 1,
-                "annual vol": r.std() * math.sqrt(TRADING_DAYS),
+                "annual vol": monthly.std() * math.sqrt(12),  # monthly, so one bad daily print can't inflate it
                 "max drawdown": _max_drawdown(s),
                 "worst month": monthly.min(),
                 "months up": (monthly > 0).mean(),

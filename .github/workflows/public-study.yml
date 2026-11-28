@@ -40,6 +40,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           python - <<'PY'
           from pathlib import Path
+          fetch = Path("fetch.txt").read_text().replace("%", "%25").replace("\n", "%0A")
+          print(f"::notice title=fetch::{fetch[:6000]}")
           for name in ("public", "public-atm90"):
               text = Path(f"reports/{name}/report.md").read_text()
               for block in text.split("\n## ")[1:]:
