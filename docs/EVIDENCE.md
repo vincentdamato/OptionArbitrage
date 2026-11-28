@@ -184,3 +184,25 @@ What this shows:
 Before these runs I found and fixed a flaw in the synthetic market: it priced every expiry at a multiple of
 today's spot vol, ignoring that GARCH vol mean-reverts. It now prices each expiry at a multiple of the
 expected average vol over its life, so a ratio of 1.0 is fair at every maturity.
+
+### Early exits, on the same kind of synthetic market
+
+A second set, 500 trading days per seed with marks every day, compares holding to expiry with taking
+profit at 50% of max gain or closing one day before expiry (`--take-profit 0.5 --exit-dte 1`). Exits are
+priced at the executable side, with commissions again. Synthetic, so it checks the exit code and gives a
+feel for the effect, nothing more.
+
+| World | Seed | Hold: P&L, realized / predicted | TP 50% + 1 day: P&L, realized / predicted | Median days held (hold, exits) |
+|---|---|---|---|---|
+| 1.25 | 1 | +$33,845, 1.13 | +$22,034, 0.68 | 18, 14 |
+| 1.25 | 2 | +$4,327, 0.23 | +$10,241, 0.45 | 25, 17 |
+| 1.25 | 3 | +$4,257, 0.10 | -$12,384, -0.30 | 11, 10 |
+| 1.0 | 1, 2, 3 | -$6,272, -$11,805, -$14,492 | not finished | 39, 53, 32 |
+
+- **Exits did not reliably help.** Better on one seed, worse on two. Closing early pays the spread a
+  second time, and in a world where the premium is real that cost is about what the exit saves in tail
+  losses. A stop at 2x the credit never fired before the take-profit or the 1-day rule on seed 3.
+- **The spread of outcomes within one world is the real lesson.** With the same known 1.25 premium, two
+  years of trading made anywhere from 0.1x to 1.1x the predicted EV. That is why months of recording can't
+  settle the question and years of bought history can.
+- **With no premium, holding lost on all three seeds**, as it should.

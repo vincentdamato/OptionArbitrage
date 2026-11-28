@@ -1,0 +1,9 @@
+Snapshots: 250 (SIMX 250)
+Span: 2021-07-15 20:00 to 2022-06-29 20:00 UTC
+Errors: 0   Warnings: 1
+
+By check:
+  warn   outside-session        1
+
+Details:
+  warn   SIMX_20211126T200000Z.parquet  outside-session: taken at 2021-11-26 15:00 New York, outside the regular session

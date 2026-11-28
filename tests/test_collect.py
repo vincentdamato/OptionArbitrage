@@ -97,7 +97,7 @@ def test_run_due_records_once_per_slot_with_wide_strikes(tmp_path):
     plan, prov = _plan(tmp_path, history_dir=None), FakeProvider()
     clock = Clock(ny(2026, 11, 30, 10, 2))
     assert len(run_due(prov, plan, now=clock, sleep=clock.sleep, log=lambda *_: None)) == 1
-    assert prov.calls[0][1] == {"max_dte": 70, "strike_count": 300}
+    assert prov.calls[0][1] == {"max_dte": 70, "strike_count": 150}
     clock.t += timedelta(minutes=5)
     assert run_due(prov, plan, now=clock, sleep=clock.sleep, log=lambda *_: None) == []  # already have it
     clock.t = ny(2026, 11, 30, 11, 0)
@@ -197,3 +197,35 @@ def test_store_check_counts_missed_slots_and_exit_code(tmp_path):
     assert rep.files == 3 and rep.expected_slots == 6 and rep.missing_slots == 3 and not rep.errors
     assert main(["check-data", plan.out, "--symbols", "$XSP", "--no-history"]) == 0
     assert main(["check-data", plan.out, "--symbols", "$XSP", "--no-history", "--strict"]) == 1
+
+
+def test_schwab_windows_split_and_merge():
+    from optarb.providers.schwab import SchwabProvider
+
+    class Resp:
+        def __init__(self, p):
+            self.p = p
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.p
+
+    class Client:
+        def __init__(self):
+            self.ranges = []
+
+        def get_option_chain(self, symbol, **kw):
+            self.ranges.append((kw["from_date"], kw["to_date"]))
+            tag = kw["from_date"].isoformat()
+            return Resp({"symbol": symbol, "callExpDateMap": {tag: {}}, "putExpDateMap": {tag: {}}})
+
+    client = Client()
+    prov = SchwabProvider(client)
+    prov.window_days = 14
+    payload = prov.raw_chain("$SPX", max_dte=70, strike_count=150)
+    assert len(client.ranges) == 6 and len(payload["callExpDateMap"]) == 6
+    assert all((b - a).days == 13 for a, b in client.ranges[:5]) and client.ranges[-1][1] == client.ranges[0][
+        0
+    ] + timedelta(days=70)

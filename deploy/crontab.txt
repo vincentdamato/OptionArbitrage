@@ -1,0 +1,9 @@
+# Record XSP and SPX chains on schedule. The collector decides what is due (10:00, 12:30 and 15:45
+# New York on trading days) and does nothing otherwise, so cron can call it every 5 minutes, every day,
+# whatever time zone this machine is in. Replace /path/to/OptionArbitrage.
+#
+# Install with: crontab -e   (then paste the two lines below)
+# The environment file holds SCHWAB_API_KEY and SCHWAB_APP_SECRET; keep it outside the repo, chmod 600.
+
+*/5 * * * *    cd /path/to/OptionArbitrage && mkdir -p data/live/_log && set -a && . ~/.optarb.env && set +a && .venv/bin/optarb collect --due >> data/live/_log/cron.log 2>&1
+30 18 * * 1-5  cd /path/to/OptionArbitrage && .venv/bin/optarb check-data data/live --since "$(date -d '7 days ago' +\%F 2>/dev/null || date -v-7d +\%F)" --report data/live/_log/check.txt > /dev/null 2>&1

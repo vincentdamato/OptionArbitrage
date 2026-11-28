@@ -497,6 +497,7 @@ def _plan(args: argparse.Namespace):
         history_symbol=args.history_symbol,
         max_dte=args.max_dte,
         strikes=args.strikes,
+        window_days=args.window_days or None,
         dividend_yield=args.dividend_yield,
         tolerance_minutes=args.tolerance,
         retries=args.retries,
@@ -578,6 +579,51 @@ def cmd_iv_study(args: argparse.Namespace) -> int:
     cfg = IVStudyConfig(target_dte=args.dte, vol_method=args.vol_method, commission=args.commission, gate=args.gate)
     source = ",".join(sorted({c.source for c in chains}))
     print(write_report(trades(chains, load_csv(args.history), cfg), args.out, cfg, source))
+    return 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """End to end on a synthetic market, no account needed: chains, screen, backtest with exits, IV study,
+    data check. Everything written is labeled synthetic. A few minutes on a laptop."""
+    from optarb.backtest import BacktestConfig
+    from optarb.backtest import run as backtest
+    from optarb.backtest import write_report as backtest_report
+    from optarb.datacheck import check_store
+    from optarb.history import before
+    from optarb.iv_study import IVStudyConfig, trades
+    from optarb.iv_study import write_report as iv_report
+    from optarb.simmarket import simulate_market
+    from optarb.strategies import EdgeConfig, expiry_summary, screen
+
+    out = Path(args.out)
+    print(f"1/5  synthetic market: {args.days} trading days, IV = {args.vrp:g} x true vol (seed {args.seed})")
+    chains, path = simulate_market(args.days, vrp_ratio=args.vrp, seed=args.seed, every=1)
+    for chain in chains:
+        save(chain, out / "chains")
+    hist = path[["close"]].copy()
+    hist.index.name = "date"
+    hist.to_csv(out / "history.csv")
+    edge = EdgeConfig(n_paths=args.paths)
+
+    print("2/5  screen the last chain")
+    last = chains[-1]
+    ranked = screen(last, before(hist, last.asof), edge)
+    with pd.option_context("display.width", 200, "display.float_format", "{:,.3f}".format):
+        print(expiry_summary(ranked).to_string(index=False))
+    print(f"     {sum(c.passes for c in ranked)} of {len(ranked)} candidates pass")
+
+    print("3/5  backtest: entries every 5 days, take profit at 50%, close with 1 day left")
+    cfg = BacktestConfig(edge=edge, take_profit=0.5, exit_dte=1)
+    print("     " + str(backtest_report(backtest(chains, hist, cfg), out / "backtest", "Demo backtest")))
+
+    print("4/5  real-IV study on the same chains (ATM straddles)")
+    ivc = IVStudyConfig()
+    print("     " + str(iv_report(trades(chains[:: args.iv_every], hist, ivc), out / "iv-study", ivc, "synthetic")))
+
+    print("5/5  data check")
+    rep = check_store(out / "chains")
+    print("     " + rep.to_text(limit=5).replace("\n", "\n     "))
+    print(f"\nDone. Reports under {out}. Synthetic data: this shows the tools working, not that anything pays.")
     return 0
 
 
@@ -710,7 +756,10 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--symbols", nargs="+", default=["$XSP", "$SPX"])
         p.add_argument("--times", default="10:00,12:30,15:45", help="New York times, comma separated")
         p.add_argument("--max-dte", type=int, default=70)
-        p.add_argument("--strikes", type=int, default=300, help="strikes each side of the money per expiry")
+        p.add_argument("--strikes", type=int, default=150, help="strikes each side of the money per expiry")
+        p.add_argument(
+            "--window-days", type=int, default=14, help="fetch expiries in windows this long (0 = one request)"
+        )
         p.add_argument("--dividend-yield", type=float, default=0.0)
         p.add_argument("--tolerance", type=int, default=20, help="minutes after a slot that still count for it")
         p.add_argument("--retries", type=int, default=3)
@@ -762,6 +811,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gate", type=float, default=1.10)
     p.add_argument("--out", default="reports/iv-study")
     p.set_defaults(func=cmd_iv_study)
+
+    p = sub.add_parser("demo", help="run everything end to end on a synthetic market (no account needed)")
+    p.add_argument("--out", default="reports/demo")
+    p.add_argument("--days", type=int, default=250)
+    p.add_argument("--vrp", type=float, default=1.25, help="implied vol as a multiple of the true vol")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--paths", type=int, default=5_000)
+    p.add_argument("--iv-every", type=int, default=2, help="use every Nth day in the IV study")
+    p.set_defaults(func=cmd_demo)
 
     p = sub.add_parser("history", help="save daily price bars from Schwab to CSV (market data only)")
     p.add_argument("symbol", help="e.g. SPY or $SPX")

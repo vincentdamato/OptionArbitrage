@@ -242,20 +242,39 @@ class SchwabProvider:
         )
         return cls(client)
 
+    window_days: int | None = None  # split wide requests into date windows this long; see raw_chain
+
     def raw_chain(self, symbol: str, max_dte: int = 60, strike_count: int | None = 40) -> dict:
-        today = date.today()
-        kwargs: dict[str, Any] = {
-            "strike_count": strike_count,
-            "include_underlying_quote": True,
-            "from_date": today,
-            "to_date": today + timedelta(days=max_dte),
-        }
-        options = getattr(getattr(self._client, "Options", None), "ContractType", None)
-        if options is not None:
-            kwargs["contract_type"] = options.ALL
-        resp = self._client.get_option_chain(symbol, **kwargs)
-        resp.raise_for_status()
-        return resp.json()
+        """One option-chain payload. With ``window_days`` set, the expiry range is fetched in windows and the
+        payloads merged, because a wide SPX request (hundreds of strikes, dozens of expiries) can be larger
+        than Schwab will return in one response."""
+        from optarb.tradingcal import NEW_YORK
+
+        today = datetime.now(NEW_YORK).date()
+        step = self.window_days or (max_dte + 1)
+        merged: dict | None = None
+        start = 0
+        while start <= max_dte:
+            end = min(start + step - 1, max_dte)
+            kwargs: dict[str, Any] = {
+                "strike_count": strike_count,
+                "include_underlying_quote": True,
+                "from_date": today + timedelta(days=start),
+                "to_date": today + timedelta(days=end),
+            }
+            options = getattr(getattr(self._client, "Options", None), "ContractType", None)
+            if options is not None:
+                kwargs["contract_type"] = options.ALL
+            resp = self._client.get_option_chain(symbol, **kwargs)
+            resp.raise_for_status()
+            part = resp.json()
+            if merged is None:
+                merged = part
+            else:
+                for key in ("callExpDateMap", "putExpDateMap"):
+                    merged.setdefault(key, {}).update(part.get(key) or {})
+            start = end + 1
+        return merged or {}
 
     def raw_price_history(self, symbol: str, years: int = 20) -> dict:
         """Daily bars as Schwab returns them (``{"candles": [...]}``). Read-only market data."""

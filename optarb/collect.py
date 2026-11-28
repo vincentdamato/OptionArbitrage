@@ -44,7 +44,8 @@ class CollectPlan:
     history_symbol: str = "$SPX"
     history_years: int = 20
     max_dte: int = 70
-    strikes: int = 300  # strikes each side of the money; SPX at 5-point spacing needs ~120 to reach 10% OTM
+    strikes: int = 150  # strikes each side of the money; SPX at 5-point spacing needs ~120 to reach 10% OTM
+    window_days: int | None = 14  # fetch the expiry range in windows this long (SPX responses get large)
     dividend_yield: float = 0.0
     tolerance_minutes: int = 20  # a slot counts as done if a snapshot exists up to this long after it
     retries: int = 3
@@ -153,6 +154,8 @@ def record_slot(
     log: Callable[[str], None] = print,
 ) -> Path | None:
     """Fetch one snapshot, retrying with backoff. Returns the file written, or None after the last try."""
+    if hasattr(provider, "window_days"):
+        provider.window_days = plan.window_days
     for attempt in range(1, plan.retries + 1):
         asof = now()
         try:

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "optarb"
-version = "0.2.0"
-description = "Model-free option no-arbitrage checks at executable prices, with a study of how often they break."
+version = "0.3.0"
+description = "Cost-aware index option premium screener, with backtests, a real-IV study, scheduled recording and vendor data import."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"

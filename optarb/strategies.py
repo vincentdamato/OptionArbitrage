@@ -539,4 +539,5 @@ def expiry_summary(candidates: list[Candidate]) -> pd.DataFrame:
     df = pd.DataFrame(list(rows.values()))
     if not df.empty:
         df["IV/forecast"] = df["ATM IV"] / df["forecast vol"]
+        df = df.sort_values("expiry", ignore_index=True)
     return df

@@ -298,6 +298,13 @@ def write_report(result: BacktestResult, out_dir: str | Path, title: str = "Prem
         "Equity is marked only when trades settle, so the drawdown above understates the drawdown inside trades.",
         "Realized / predicted near 1 over many trades means the screener's EV is calibrated; well below 1 "
         "means the model is too generous.",
+    ]
+    if result.config.manages_exits:
+        lines.append(
+            "Exit rules were on. Predicted EV is still the hold-to-expiry EV at entry, so realized / predicted "
+            "here mixes the exit rule's effect with calibration; compare against a run without exits."
+        )
+    lines += [
         "",
         f"Trades: `trades.csv` ({len(trades)} rows). Settled equity: `equity.csv`.",
     ]
