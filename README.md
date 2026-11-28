@@ -12,16 +12,21 @@ market data and never connects to an account or places an order.
 - **Test** (`backtest`, `iv-study`, `vrp-study`): walk forward over snapshots with entries, exits and
   assignment; sell straddles at real implied vol and see whether "rich" IV paid; and, on 20 years of price
   history, how rich IV has to be for short vol to break even.
-- **Record and import** (`collect`, `check-data`, `import-vendor`): months of scheduled Schwab snapshots
-  with a data checker, or purchased end-of-day history from ORATS or Cboe, through the same pipeline.
+- **Free history** (`fetch-public`, `public-study`): 35 years of Cboe's free VIX and strategy-index files
+  and S&P 500 closes, to test the premium and the 1.10 gate through every crash since 1990. No account,
+  no fee.
+- **Record** (`collect`, `check-data`): scheduled snapshots of real SPX and XSP chains from your Schwab
+  login, three times a day, with a data checker. This is the forward feed for the real-chain test.
 - **No-arbitrage checks** (`scan`, `study`): the model-free bounds the project started with, and a study of
   how often they really break. See [docs/ARBITRAGE.md](docs/ARBITRAGE.md).
 
-**Where the evidence stands.** The case for the index volatility premium is strong in the literature and
-in this repo's own S&P 500 test, but thin at the margin a retail account trades on: against an EWMA
-forecast, a 30-day straddle broke even at implied vol of about 1.00x the forecast, 2001-2018. The screener
-has not yet been run on real option prices over years. That is the next test, and it needs purchased
-history ([docs/DATA.md](docs/DATA.md)). Details, sources and caveats: [docs/EVIDENCE.md](docs/EVIDENCE.md).
+**Where the evidence stands.** On Cboe's free data, 1991 to 2026, selling 30-day S&P 500 vol at VIX
+earned about 0.24 of the premium per trade after an assumed spread (t 7.7 on 430 non-overlapping trades),
+and still about 0.15 with vol marked down 10% for skew. The 1.10 gate added a little, and it does not
+protect against a fast crash: entries it let into February 2020 lost several times their credit, which is
+why the screener only trades defined risk. The free data can't price the screener's own spreads, so the
+real-chain test runs forward on your recording. Details, sources and caveats:
+[docs/EVIDENCE.md](docs/EVIDENCE.md) and [docs/DATA.md](docs/DATA.md).
 
 ## Try it in five minutes (no account needed)
 
@@ -68,14 +73,16 @@ American (equity and ETF) chains get early-assignment flags, and naked structure
 
 | Command | Question | Data |
 |---|---|---|
+| `public-study` | Did VIX above the forecast earn the premium since 1990, and what happened in each crash? | Cboe's free VIX and strategy-index files, S&P 500 closes |
 | `vrp-study` | How rich must IV be, against the forecast, for short vol to break even? | price history only (S&P 500 bundled with `arch`, or your CSV) |
 | `iv-study` | When real IV was high against the forecast, did selling it pay? | option snapshots plus daily closes |
 | `backtest` | Did the screener's picks make what it predicted, after costs? | option snapshots plus daily closes |
 
 ```bash
 optarb vrp-study --out reports/vrp                                       # needs pip install -e ".[research]"
-optarb iv-study data/vendor --symbol '$SPX' --history data/history/SPX.csv
-optarb backtest data/vendor --symbol '$SPX' --history data/history/SPX.csv \
+optarb fetch-public && optarb public-study                               # free files, no account
+optarb iv-study data/live --symbol '$SPX' --history data/history/SPX.csv
+optarb backtest data/live --symbol '$SPX' --history data/history/SPX.csv \
     --take-profit 0.5 --stop-loss 2 --exit-dte 1
 ```
 
@@ -101,12 +108,13 @@ optarb collect --due            # what cron runs every 5 minutes
 optarb check-data data/live
 ```
 
-**Buy it.** A few months of recording is a handful of independent trades; years of history is what tests
-an edge. The comparison of nine sources and the pick (ORATS near-EOD, 2007 to now, $599 one-time) are in
-[docs/DATA.md](docs/DATA.md). `optarb import-vendor` loads ORATS and Cboe DataShop files into the same
-snapshots, with a `--dry-run` that checks the columns first.
+**Download the free history.** `optarb fetch-public` saves Cboe's daily VIX, VIX9D, VIX3M, VVIX, SKEW,
+SPX and strategy-index files (PUT, WPUT, BXM, BXMD, CNDR, BFLY, CLL, PPUT), with FRED as a fallback for
+VIX and the S&P 500. `optarb public-study` runs the history test on them. The same test runs on GitHub's
+runners from `.github/workflows/public-study.yml`. What the free files can and can't test, and what their
+terms allow: [docs/DATA.md](docs/DATA.md).
 
-Recorded and bought data stay on your machine: `data/` and `reports/` are in `.gitignore`, because
+Downloaded and recorded data stay on your machine: `data/` and `reports/` are in `.gitignore`, because
 exchange data usually can't be redistributed. Share the reports, not the quotes.
 
 ## Commands
@@ -118,9 +126,11 @@ exchange data usually can't be redistributed. Share the reports, not the quotes.
 | `backtest` | walk-forward test of the screener, with optional exits and assignment |
 | `iv-study` | ATM straddles at real IV, grouped by IV / forecast |
 | `vrp-study` | break-even vol premium from price history |
+| `fetch-public` | download Cboe's free VIX, SPX and strategy-index files (FRED as fallback) |
+| `public-study` | the history test on those files: premium, gate, five-year periods, crashes |
 | `collect` | scheduled recording (`--due`, `--forever`, `--plan`) |
 | `check-data` | data-quality and schedule checks on a snapshot folder |
-| `import-vendor` | ORATS or Cboe DataShop end-of-day files to snapshots |
+| `import-vendor` | load end-of-day option files you already have (ORATS or Cboe DataShop layout) |
 | `history` | daily bars from Schwab to CSV |
 | `doctor` | Schwab setup check, without printing any secret |
 | `record`, `session` | ad hoc recording, and recording plus the arbitrage study |
@@ -139,10 +149,11 @@ optarb/
   backtest.py      walk-forward backtest with exits and early assignment
   iv_study.py      straddles at real IV, grouped by IV / forecast
   vrp_study.py     break-even vol premium on price history
+  public.py        free Cboe and FRED files, and the history test on them
   collect.py       scheduled recording: slots, retries, log, history pull
   datacheck.py     snapshot and schedule checks
   tradingcal.py    NYSE holidays and early closes, no data file needed
-  vendors.py       ORATS and Cboe DataShop importers
+  vendors.py       importer for end-of-day option files you already have
   simmarket.py     synthetic GARCH market with a known vol premium
   arbitrage.py     the no-arbitrage checks, executable pricing, costs
   forwards.py      implied forward and discount factor per expiry

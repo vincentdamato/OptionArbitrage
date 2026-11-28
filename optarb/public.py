@@ -291,10 +291,12 @@ def despike(s: pd.Series, tol: float = 0.15) -> tuple[pd.Series, int]:
 
 
 def quality(series: dict[str, pd.Series]) -> pd.DataFrame:
+    """Coverage of each file. Spikes are counted only for the strategy indexes, the only files they are
+    dropped from: VIX and its cousins really do jump 15% and fall back."""
     rows = []
     for name, s in series.items():
         s = s.dropna()
-        _, spikes = despike(s)
+        spikes = despike(s)[1] if name in STRATEGIES else ""
         gaps = s.index.to_series().diff().dt.days
         rows.append({"file": name, "days": len(s), "from": f"{s.index[0]:%Y-%m-%d}", "to": f"{s.index[-1]:%Y-%m-%d}",
                      "longest gap (days)": int(gaps.max()) if len(gaps) > 1 else 0,
@@ -325,6 +327,14 @@ def _max_drawdown(s: pd.Series) -> float:
     return float((s / s.cummax() - 1).min())
 
 
+def _drawdown_span(s: pd.Series) -> str:
+    """Peak and trough months of the worst drawdown, e.g. ``2007-10 to 2009-03``."""
+    dd = s / s.cummax() - 1
+    trough = dd.idxmin()
+    peak = s.loc[:trough].idxmax()
+    return f"{peak:%Y-%m} to {trough:%Y-%m}"
+
+
 def index_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFrame:
     rows = []
     for name, s in [("S&P 500 (price)", spx), *[(k, v) for k, v in series.items()]]:
@@ -332,7 +342,7 @@ def index_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFrame:
         if len(s) < 260:
             continue
         yrs = (s.index[-1] - s.index[0]).days / 365.25
-        monthly = s.resample("ME").last().pct_change().dropna()
+        monthly = s.resample("ME").last().pct_change(fill_method=None).dropna()  # no return across a gap
         rows.append(
             {
                 "index": name,
@@ -340,6 +350,7 @@ def index_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFrame:
                 "annual return": (s.iloc[-1] / s.iloc[0]) ** (1 / yrs) - 1,
                 "annual vol": monthly.std() * math.sqrt(12),  # monthly, so one bad daily print can't inflate it
                 "max drawdown": _max_drawdown(s),
+                "drawdown peak to trough": _drawdown_span(s),
                 "worst month": monthly.min(),
                 "months up": (monthly > 0).mean(),
             }
@@ -476,8 +487,9 @@ def write_report(
         lines += ["No Cboe strategy index files were available, so that section is left out.", ""]
     if series:
         lines += ["## Files used", "", _md(quality(series)), "",
-                  "One-day spikes are prints that jump more than 15% and come straight back; they are dropped "
-                  "before the index tables. A gap means the file skips those days; forward returns are taken "
+                  "One-day spikes are prints that jump more than 15% and come straight back; they are dropped from the "
+                  "strategy index files before the index tables (VIX and its cousins really do jump, so they "
+                  "are kept). A gap means the file skips those days; forward returns are taken "
                   "only where the file has a value near both ends.", ""]  # fmt: skip
     elif loaded:
         lines += ["## Files used", "", "```", loaded, "```", ""]
