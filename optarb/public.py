@@ -281,6 +281,46 @@ def decade_table(df: pd.DataFrame, gate: float) -> pd.DataFrame:
 # --- strategy indexes ---------------------------------------------------------------------------------------
 
 
+def despike(s: pd.Series, tol: float = 0.15) -> tuple[pd.Series, int]:
+    """Drop one-day prints that jump more than ``tol`` and come straight back: data errors, not moves."""
+    s = s.dropna()
+    up = s / s.shift(1) - 1
+    back = s.shift(-1) / s.shift(1) - 1
+    bad = (up.abs() > tol) & (back.abs() < tol / 3)
+    return s[~bad], int(bad.sum())
+
+
+def quality(series: dict[str, pd.Series]) -> pd.DataFrame:
+    rows = []
+    for name, s in series.items():
+        s = s.dropna()
+        _, spikes = despike(s)
+        gaps = s.index.to_series().diff().dt.days
+        rows.append({"file": name, "days": len(s), "from": f"{s.index[0]:%Y-%m-%d}", "to": f"{s.index[-1]:%Y-%m-%d}",
+                     "longest gap (days)": int(gaps.max()) if len(gaps) > 1 else 0,
+                     "gaps over 10 days": int((gaps > 10).sum()), "one-day spikes dropped": spikes})  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def _forward(s: pd.Series, dates: pd.DatetimeIndex, days: int = 30, slack: int = 5) -> pd.Series:
+    """Return from each date to ``days`` calendar days later, only where the file has a value within
+    ``slack`` days of both ends, so a gap in the file can't pass for a month."""
+    s = s.dropna().sort_index()
+    idx = s.index
+
+    def at(when: pd.DatetimeIndex) -> np.ndarray:
+        pos = idx.searchsorted(when, side="right") - 1
+        ok = (pos >= 0) & (pos < len(idx))
+        pos = np.clip(pos, 0, len(idx) - 1)
+        stale = (when - idx[pos]).days > slack
+        vals = s.to_numpy()[pos].astype(float)
+        vals[~ok | stale] = np.nan
+        return vals
+
+    start, end = at(dates), at(dates + pd.Timedelta(days=days))
+    return pd.Series(end / start - 1, index=dates)
+
+
 def _max_drawdown(s: pd.Series) -> float:
     return float((s / s.cummax() - 1).min())
 
@@ -288,7 +328,7 @@ def _max_drawdown(s: pd.Series) -> float:
 def index_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFrame:
     rows = []
     for name, s in [("S&P 500 (price)", spx), *[(k, v) for k, v in series.items()]]:
-        s = s.dropna()
+        s, _ = despike(s)
         if len(s) < 260:
             continue
         yrs = (s.index[-1] - s.index[0]).days / 365.25
@@ -313,7 +353,7 @@ def index_crash_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFr
     for name, a, b in CRASHES:
         row = {"window": name}
         for k, s in cols.items():
-            w = s.loc[a:b].dropna()
+            w = despike(s)[0].loc[a:b]
             row[k] = (w.min() / w.iloc[0] - 1) if len(w) > 5 else np.nan  # worst point from the start
         rows.append(row)
     out = pd.DataFrame(rows)
@@ -321,15 +361,15 @@ def index_crash_table(series: dict[str, pd.Series], spx: pd.Series) -> pd.DataFr
 
 
 def index_gate_table(series: dict[str, pd.Series], df: pd.DataFrame, gate: float, horizon: int = 21) -> pd.DataFrame:
-    """Forward ``horizon``-day return of each strategy index, from days at or above the gate vs below it."""
+    """Next 30 calendar days' return of each strategy index, entering at or above the gate vs below it."""
     ratio = pd.Series(df["iv_over_forecast"].to_numpy(), index=pd.to_datetime(df["date"]))
     rows = []
     for name, s in series.items():
-        fwd = (s.shift(-horizon) / s - 1).rename("fwd")
+        fwd = _forward(despike(s)[0], ratio.index, days=30).rename("fwd")
         j = pd.concat([fwd, ratio.rename("ratio")], axis=1, join="inner").dropna()
         if len(j) < 260:
             continue
-        step = j.iloc[::horizon]  # non-overlapping
+        step = j.iloc[::horizon]  # about one entry a month, so the months don't overlap
         for label, mask in ((f">= {gate:g}", step["ratio"] >= gate), (f"< {gate:g}", step["ratio"] < gate)):
             x = step.loc[mask, "fwd"]
             rows.append(
@@ -434,7 +474,12 @@ def write_report(
             ]
     else:
         lines += ["No Cboe strategy index files were available, so that section is left out.", ""]
-    if loaded:
+    if series:
+        lines += ["## Files used", "", _md(quality(series)), "",
+                  "One-day spikes are prints that jump more than 15% and come straight back; they are dropped "
+                  "before the index tables. A gap means the file skips those days; forward returns are taken "
+                  "only where the file has a value near both ends.", ""]  # fmt: skip
+    elif loaded:
         lines += ["## Files used", "", "```", loaded, "```", ""]
     lines += [
         "Data stay on your machine (`data/` is ignored by git). Share this report, not the files: Cboe's "

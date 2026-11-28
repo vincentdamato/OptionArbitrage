@@ -117,3 +117,14 @@ def test_index_tables_and_cli_end_to_end(tmp_path):
                  "2008 Lehman"):  # fmt: skip
         assert part in text
     assert main(["public-study", "--data", str(tmp_path / "empty"), "--out", str(tmp_path / "r2")]) == 2
+
+
+def test_despike_and_forward_skip_bad_prints_and_gaps():
+    idx = pd.bdate_range("2010-01-04", periods=200)
+    s = pd.Series(100.0, index=idx)
+    s.iloc[50] = 300.0  # a one-day bad print
+    clean, n = public.despike(s)
+    assert n == 1 and clean.max() == 100.0
+    gappy = s.drop(idx[100:160])  # three months missing
+    fwd = public._forward(gappy, pd.DatetimeIndex([idx[90], idx[10]]))
+    assert np.isnan(fwd.iloc[0]) and fwd.iloc[1] == pytest.approx(0.0)

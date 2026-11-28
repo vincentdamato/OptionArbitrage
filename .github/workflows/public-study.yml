@@ -44,10 +44,9 @@ jobs:
           print(f"::notice title=fetch::{fetch[:6000]}")
           for name in ("public", "public-atm90"):
               text = Path(f"reports/{name}/report.md").read_text()
-              for block in text.split("\n## ")[1:]:
-                  title = block.splitlines()[0].replace(",", " ").replace(":", " ")
-                  msg = block.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-                  print(f"::notice title={name} - {title[:60]}::{msg[:6000]}")
+              for part in range(0, len(text), 30000):
+                  msg = text[part : part + 30000].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+                  print(f"::notice title={name} part {part // 30000 + 1}::{msg}")
           PY
       - uses: actions/upload-artifact@v4
         with:
