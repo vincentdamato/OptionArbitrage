@@ -20,6 +20,7 @@ dependencies = [
 [project.optional-dependencies]
 app = ["streamlit>=1.35", "plotly>=5.18"]
 schwab = ["schwab-py>=1.4,<2.0"]
+research = ["arch>=7"]  # only for the bundled S&P 500 data used by `optarb vrp-study`
 dev = ["pytest>=8", "ruff>=0.5", "streamlit>=1.35", "plotly>=5.18"]
 
 [project.scripts]

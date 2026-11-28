@@ -1,9 +1,10 @@
 """Command line for the screener.
 
-``doctor`` checks the Schwab setup; ``record`` and ``session`` read Schwab option chains; ``import-schwab``
-turns a saved Schwab JSON payload into a snapshot; ``scan``, ``forwards`` and ``greeks`` look at one
-snapshot; ``study`` runs over a folder of them. Only ``record`` and ``session`` touch the network, and
-only to read market data. Nothing here can place an order.
+``doctor`` checks the Schwab setup; ``record`` and ``session`` read Schwab option chains and ``history``
+reads daily price bars; ``import-schwab`` turns a saved Schwab JSON payload into a snapshot; ``scan``,
+``forwards``, ``greeks`` and ``edge`` look at one snapshot; ``study`` and ``backtest`` run over a folder of
+them; ``vrp-study`` runs on price history alone. Only ``record``, ``session`` and ``history`` touch the
+network, and only to read market data. Nothing here can place an order.
 """
 
 from __future__ import annotations
@@ -331,6 +332,151 @@ def cmd_study(args: argparse.Namespace) -> int:
     return 0
 
 
+def _edge_config(args: argparse.Namespace):
+    from optarb.strategies import DEFINED_RISK, EdgeConfig
+
+    structures = tuple(args.structures.split(",")) if args.structures else DEFINED_RISK
+    return EdgeConfig(
+        structures=structures,
+        min_dte=args.min_dte,
+        max_dte=args.max_dte,
+        commission_per_contract=args.commission,
+        fee_per_contract=args.fees,
+        vol_method=args.vol_method,
+        vol_stress=args.stress,
+        min_iv_ratio=args.min_iv_ratio,
+        max_spread_pct=args.max_spread_pct,
+        min_size=args.min_size,
+        max_quote_age_seconds=args.max_quote_age,
+        n_paths=args.paths,
+        drift=args.drift,
+    )
+
+
+def _add_edge_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--history", required=True, help="CSV of daily bars: date, close[, open, high, low]")
+    p.add_argument("--structures", default=None, help="comma list; default the defined-risk ones")
+    p.add_argument("--min-dte", type=int, default=5)
+    p.add_argument("--max-dte", type=int, default=60)
+    p.add_argument("--commission", type=float, default=0.65, help="dollars per contract (default 0.65)")
+    p.add_argument("--fees", type=float, default=0.0, help="exchange and regulatory fees per contract")
+    p.add_argument("--vol-method", choices=["har", "ewma", "trailing"], default="har")
+    p.add_argument("--stress", type=float, default=0.25, help="realized vol this much above forecast must still pay")
+    p.add_argument("--min-iv-ratio", type=float, default=1.10, help="ATM IV / forecast needed to sell vol (0 = off)")
+    p.add_argument("--max-spread-pct", type=float, default=25.0, help="skip legs wider than this percent of mid")
+    p.add_argument("--min-size", type=int, default=0)
+    p.add_argument("--max-quote-age", type=float, default=None)
+    p.add_argument("--paths", type=int, default=20_000, help="simulated paths per expiry")
+    p.add_argument("--drift", choices=["carry", "historical", "zero"], default="carry")
+
+
+def cmd_edge(args: argparse.Namespace) -> int:
+    from optarb.history import before, load_csv
+    from optarb.strategies import expiry_summary, screen, to_frame
+
+    chain = load(args.snapshot)
+    hist = before(load_csv(args.history), chain.asof)
+    ranked = screen(chain, hist, _edge_config(args))
+    print(
+        f"{chain.symbol} {chain.asof:%Y-%m-%d %H:%M} UTC  source={chain.source}  history to {hist.index[-1]:%Y-%m-%d}"
+    )
+    if chain.source == "synthetic":
+        print("Synthetic snapshot: results only show the screener working.")
+    if not ranked:
+        print("No candidates inside the expiry, delta, width and liquidity limits.")
+        return 0
+    with pd.option_context("display.width", 250, "display.max_columns", 30, "display.float_format", "{:,.3f}".format):
+        print("\nBy expiry")
+        print(expiry_summary(ranked).to_string(index=False))
+        df = to_frame(ranked)
+        passing = df[df["passes"]]
+        print(f"\n{len(passing)} of {len(df)} candidates pass.")
+        cols = [
+            "structure",
+            "expiry",
+            "legs",
+            "entry $",
+            "EV $",
+            "EV stressed $",
+            "P(profit)",
+            "ES 5% $",
+            "max loss $",
+            "EV/capital ann.",
+            "cost share",
+            "IV/forecast",
+            "flags",
+            "why not",
+        ]
+        print((passing if len(passing) else df).head(args.top)[cols].to_string(index=False))
+    if args.csv:
+        Path(args.csv).parent.mkdir(parents=True, exist_ok=True)
+        to_frame(ranked).to_csv(args.csv, index=False)
+        print(f"\n{args.csv}")
+    return 0
+
+
+def cmd_backtest(args: argparse.Namespace) -> int:
+    from optarb.backtest import BacktestConfig, run, write_report
+    from optarb.history import load_csv
+    from optarb.store import SnapshotStore
+
+    chains = SnapshotStore(args.store).chains(args.symbol)
+    cfg = BacktestConfig(
+        edge=_edge_config(args),
+        start_equity=args.equity,
+        risk_per_trade=args.risk,
+        max_open=args.max_open,
+        min_days_between_entries=args.every,
+    )
+    print(write_report(run(chains, load_csv(args.history), cfg), args.out))
+    return 0
+
+
+def cmd_simulate_market(args: argparse.Namespace) -> int:
+    from optarb.simmarket import simulate_market
+
+    chains, path = simulate_market(args.days, vrp_ratio=args.vrp, seed=args.seed, every=args.every)
+    for chain in chains:
+        save(chain, args.out)
+    Path(args.out).mkdir(parents=True, exist_ok=True)
+    hist = path[["close"]].copy()
+    hist.index.name = "date"
+    hist.to_csv(Path(args.out) / "history.csv")
+    print(f"{len(chains)} synthetic daily chains (IV = {args.vrp:g} x true vol) and history.csv in {args.out}")
+    return 0
+
+
+def cmd_vrp_study(args: argparse.Namespace) -> int:
+    from optarb.history import load_csv, sp500_from_arch
+    from optarb.vrp_study import StudyConfig, run, write_report
+
+    if args.history:
+        hist, source = load_csv(args.history), args.label or Path(args.history).stem
+    else:
+        hist, source = sp500_from_arch(), "S&P 500 index, arch package data (Yahoo Finance)"
+    cfg = StudyConfig(
+        half_spread_pct=args.half_spread,
+        fees_per_contract=args.fees,
+        source=source,
+        spot_scale=args.spot_scale,
+    )
+    print(write_report(run(hist, cfg), args.out))
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    from optarb.history import parse_schwab_candles
+    from optarb.providers.schwab import SchwabProvider
+
+    provider = SchwabProvider.from_env(token_path=args.token_path, interactive=args.login)
+    df = parse_schwab_candles(provider.raw_price_history(args.symbol, years=args.years))
+    out = Path(args.out) / f"{args.symbol.lstrip('$')}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out)
+    print(f"{len(df)} daily bars, {df.index[0]:%Y-%m-%d} to {df.index[-1]:%Y-%m-%d}: {out}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="optarb", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -413,6 +559,49 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-greeks", action="store_true", help="skip the IV surface and vendor Greek sections")
     _add_cost_args(p)
     p.set_defaults(func=cmd_study)
+
+    p = sub.add_parser("edge", help="rank premium trades on one snapshot by expected value after costs")
+    p.add_argument("snapshot")
+    p.add_argument("--top", type=int, default=15)
+    p.add_argument("--csv", default=None, help="write every candidate here")
+    _add_edge_args(p)
+    p.set_defaults(func=cmd_edge)
+
+    p = sub.add_parser("backtest", help="walk-forward backtest of the edge screener over a folder of snapshots")
+    p.add_argument("store")
+    p.add_argument("--out", default="reports/backtest")
+    p.add_argument("--symbol", default=None)
+    p.add_argument("--equity", type=float, default=100_000.0)
+    p.add_argument("--risk", type=float, default=0.02, help="max loss per new trade, fraction of equity")
+    p.add_argument("--max-open", type=int, default=4)
+    p.add_argument("--every", type=int, default=5, help="calendar days between entries")
+    _add_edge_args(p)
+    p.set_defaults(func=cmd_backtest)
+
+    p = sub.add_parser("simulate-market", help="synthetic daily chains with a known vol premium, for the backtest")
+    p.add_argument("--out", default="data/simmarket")
+    p.add_argument("--days", type=int, default=500)
+    p.add_argument("--vrp", type=float, default=1.2, help="implied vol as a multiple of the true vol")
+    p.add_argument("--every", type=int, default=5, help="write a chain every N trading days")
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_simulate_market)
+
+    p = sub.add_parser("vrp-study", help="break-even vol premium for index short vol, from price history alone")
+    p.add_argument("--history", default=None, help="CSV of daily bars; default the S&P 500 data bundled with arch")
+    p.add_argument("--label", default=None)
+    p.add_argument("--out", default="reports/vrp")
+    p.add_argument("--half-spread", type=float, default=0.01, help="per leg, fraction of the leg's price")
+    p.add_argument("--fees", type=float, default=0.65, help="dollars per contract per leg")
+    p.add_argument("--spot-scale", type=float, default=0.1, help="0.1 sizes SPX levels like XSP")
+    p.set_defaults(func=cmd_vrp_study)
+
+    p = sub.add_parser("history", help="save daily price bars from Schwab to CSV (market data only)")
+    p.add_argument("symbol", help="e.g. SPY or $SPX")
+    p.add_argument("--years", type=int, default=20)
+    p.add_argument("--out", default="data/history")
+    p.add_argument("--token-path", default=None)
+    p.add_argument("--login", action="store_true")
+    p.set_defaults(func=cmd_history)
     return parser
 
 

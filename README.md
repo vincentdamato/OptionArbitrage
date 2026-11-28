@@ -1,4 +1,4 @@
-# optarb: option no-arbitrage checks at executable prices
+# optarb: option no-arbitrage checks and a cost-aware premium screener
 
 [![CI](https://github.com/vincentdamato/OptionArbitrage/actions/workflows/ci.yml/badge.svg)](https://github.com/vincentdamato/OptionArbitrage/actions/workflows/ci.yml)
 
@@ -6,6 +6,12 @@
 would actually trade them: buy at the ask, sell at the bid, then pay commissions and stock borrow. It
 also asks the research question that a screener on its own can't answer: **how often do these bounds
 really break in recorded data, by how much after costs, and for how long?**
+
+The honest answer to that question is "rarely, and not for long", so it also has a second tool aimed at
+trades that can make money: `optarb edge` ranks defined-risk index premium trades by expected value after
+the bid/ask spread and commissions, under a fat-tailed simulation of the underlying, and drops any trade
+that stops paying if realized vol comes in 25% above forecast. What the evidence does and doesn't
+support is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 
 It is a read-only research tool. It reads market data and never connects to an account or places an
 order.
@@ -75,7 +81,7 @@ cd OptionArbitrage
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[app,dev]"
 
-pytest                       # 82 tests
+pytest                       # 99 tests
 streamlit run app.py         # dashboard on the demo snapshot
 
 optarb sample --out data/sample
@@ -87,6 +93,48 @@ The demo snapshot is **synthetic**: a model-priced, XSP-like chain with three vi
 purpose so the checks have something to find. The app and the CLI label it as synthetic everywhere it
 appears. A clean synthetic chain (no planted violations) produces zero model-free flags, and that is
 one of the tests.
+
+## The premium screener
+
+`optarb edge` looks for trades with positive expected value, not riskless ones. The case for where that
+value comes from (the index volatility risk premium), and the evidence that costs kill most other option
+signals for a retail account, is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+
+For each expiry it builds put and call credit spreads, iron condors and iron butterflies from the chain,
+prices every leg at the bid or ask, and then:
+
+1. forecasts vol over the trade's life from the underlying's own price history (HAR by default, EWMA
+   and trailing available), using only bars before the snapshot date;
+2. simulates the price at expiry by filtered historical simulation: real standardized returns, rescaled
+   to today's vol, with the vol updating along the path;
+3. scores each trade: EV and P(profit) after commissions and fees, expected shortfall in the worst 5%,
+   EV again with realized vol 25% higher, and the share of the edge that the spread and commissions eat;
+4. passes a trade only if EV is positive, stays positive under the stress, costs take under half the
+   edge, ATM IV is at least 1.10 times the forecast, and the loss is capped.
+
+```bash
+optarb history '$SPX' --out data/history          # daily bars from Schwab (market data only)
+optarb record '$XSP' --out data/live --count 1      # one real chain
+optarb edge data/live/XSP/<snapshot>.parquet --history data/history/SPX.csv
+```
+
+American chains get flags for early-assignment risk (short calls when the underlying pays a dividend,
+deep in-the-money short puts, physical settlement), and naked structures can be added with `--structures` but never pass.
+
+Two research commands back the screener:
+
+```bash
+pip install -e ".[research]"                       # arch, for its bundled S&P 500 data
+optarb vrp-study --out reports/vrp                 # real prices: how rich must IV be to break even?
+
+optarb simulate-market --vrp 1.25 --out data/sim   # synthetic chains with a known premium
+optarb backtest data/sim --history data/sim/history.csv --out reports/backtest
+```
+
+The backtest walks forward over a folder of snapshots, takes the best passing trade, sizes it to 2% of
+equity at max loss, settles at expiry, and compares realized P&L with the EV the screener predicted. The
+synthetic market is there to check the machinery against a known answer; its results are not evidence
+that anything makes money.
 
 ## The research study
 
@@ -170,10 +218,17 @@ optarb/
   snapshot.py      Parquet snapshot I/O
   store.py         DuckDB over a folder of snapshots
   study.py         the research study and report
+  forecast.py      HAR, EWMA and trailing vol forecasts
+  distribution.py  filtered historical simulation of the price at expiry
+  strategies.py    premium structures, cost-aware EV scoring and the screen
+  backtest.py      walk-forward backtest of the screener over snapshots
+  vrp_study.py     break-even vol premium on real price history
+  simmarket.py     synthetic GARCH market with a known vol premium
+  history.py       daily price history from CSV or Schwab
   cli.py           optarb command line
   providers/
     base.py        the chain-source interface record and session use
-    schwab.py      read-only Schwab chain provider, parser and setup check
+    schwab.py      read-only Schwab chains, price history, parser and setup check
     recorded.py    replays saved Schwab JSON through the same parser
     synthetic.py   seeded synthetic chains with optional planted violations
 app.py             Streamlit dashboard

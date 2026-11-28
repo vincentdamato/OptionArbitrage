@@ -242,6 +242,13 @@ class SchwabProvider:
         resp.raise_for_status()
         return resp.json()
 
+    def raw_price_history(self, symbol: str, years: int = 20) -> dict:
+        """Daily bars as Schwab returns them (``{"candles": [...]}``). Read-only market data."""
+        start = datetime.now() - timedelta(days=365 * years)
+        resp = self._client.get_price_history_every_day(symbol, start_datetime=start, end_datetime=datetime.now())
+        resp.raise_for_status()
+        return resp.json()
+
     def option_chain(
         self,
         symbol: str,
