@@ -60,7 +60,7 @@ class EdgeConfig:
     commission_per_contract: float = 0.65
     fee_per_contract: float = 0.0  # exchange and regulatory fees, e.g. index option fees; your broker's schedule
     exercise_fee: float = 0.0  # charged per contract on legs that finish in the money and settle physically
-    vol_method: str = "har"
+    vol_method: str = "ewma"  # lowest RMSE and bias on S&P 500 1999-2018; see docs/EVIDENCE.md
     vol_stress: float = 0.25
     min_iv_ratio: float = 1.10  # ATM IV / forecast needed before a short-vol trade is considered; 0 turns it off
     min_ev: float = 0.0  # dollars per package

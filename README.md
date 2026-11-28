@@ -103,7 +103,7 @@ signals for a retail account, is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 For each expiry it builds put and call credit spreads, iron condors and iron butterflies from the chain,
 prices every leg at the bid or ask, and then:
 
-1. forecasts vol over the trade's life from the underlying's own price history (HAR by default, EWMA
+1. forecasts vol over the trade's life from the underlying's own price history (EWMA by default, HAR
    and trailing available), using only bars before the snapshot date;
 2. simulates the price at expiry by filtered historical simulation: real standardized returns, rescaled
    to today's vol, with the vol updating along the path;

@@ -360,7 +360,7 @@ def _add_edge_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-dte", type=int, default=60)
     p.add_argument("--commission", type=float, default=0.65, help="dollars per contract (default 0.65)")
     p.add_argument("--fees", type=float, default=0.0, help="exchange and regulatory fees per contract")
-    p.add_argument("--vol-method", choices=["har", "ewma", "trailing"], default="har")
+    p.add_argument("--vol-method", choices=["ewma", "har", "trailing"], default="ewma")
     p.add_argument("--stress", type=float, default=0.25, help="realized vol this much above forecast must still pay")
     p.add_argument("--min-iv-ratio", type=float, default=1.10, help="ATM IV / forecast needed to sell vol (0 = off)")
     p.add_argument("--max-spread-pct", type=float, default=25.0, help="skip legs wider than this percent of mid")

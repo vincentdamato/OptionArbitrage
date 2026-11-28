@@ -8,8 +8,10 @@ nothing it said about real data would mean anything.
 
 The price follows a GJR-GARCH(1,1) with Student-t shocks (fat tails, and vol that rises more after
 falls than after rises), the same broad shape as an equity index. Each day's chain lists Friday expiries
-out to ``max_days``, prices European options with Black-Scholes at ``vrp_ratio`` times the true
-annualized conditional vol plus a downward skew, and quotes a bid/ask around that.
+out to ``max_days``, prices European options with Black-Scholes at ``vrp_ratio`` times the true expected
+vol over that expiry's life plus a downward skew, and quotes a bid/ask around that. The expected vol comes
+from the GARCH's own mean reversion (today's variance decays toward the long-run level), so a ratio of
+1.0 really is fair for every expiry, not just the shortest one.
 """
 
 from __future__ import annotations
@@ -25,14 +27,25 @@ from optarb.pricing import bsm_price
 from optarb.providers.synthetic import _half_spread, _round, _skew_vol
 
 TRADING_DAYS = 252
+OMEGA, ALPHA, GAMMA, BETA, NU = 2e-6, 0.03, 0.10, 0.90, 5.0
+PERSISTENCE = ALPHA + 0.5 * GAMMA + BETA
+LONG_RUN_VAR = OMEGA / (1 - PERSISTENCE)  # daily
+
+
+def term_vol(spot_vol: float, days: int) -> float:
+    """Annualized vol over the next ``days`` trading days expected by the GARCH, given today's spot vol."""
+    v0 = spot_vol**2 / TRADING_DAYS
+    n = max(int(days), 1)
+    k = np.arange(n)
+    mean_var = LONG_RUN_VAR + (PERSISTENCE**k) * (v0 - LONG_RUN_VAR)
+    return math.sqrt(float(mean_var.mean()) * TRADING_DAYS)
 
 
 def simulate_path(n_days: int, seed: int = 1, spot0: float = 100.0, start: date = date(2020, 1, 2)) -> pd.DataFrame:
     """Daily closes and true conditional vol (annualized) from a GJR-GARCH(1,1) with t(5) shocks."""
     rng = np.random.default_rng(seed)
-    omega, alpha, gamma, beta = 2e-6, 0.03, 0.10, 0.90
-    nu = 5.0
-    var = omega / (1 - alpha - 0.5 * gamma - beta)
+    omega, alpha, gamma, beta, nu = OMEGA, ALPHA, GAMMA, BETA, NU
+    var = LONG_RUN_VAR
     closes, vols, s = [], [], spot0
     for _ in range(n_days):
         vols.append(math.sqrt(var * TRADING_DAYS))
@@ -65,7 +78,7 @@ def chain_for_day(
     rate: float = 0.0,
     tick: float = 0.01,
 ) -> OptionsChain:
-    """Chain as of 3 pm New York on ``day`` (20:00 UTC). Prices use the *previous* close as spot."""
+    """Chain as of 3 pm New York on ``day`` (20:00 UTC). ``true_vol`` is today's annualized conditional vol."""
     asof = datetime.combine(day, time(20, 0), tzinfo=UTC)
     step = max(round(spot * 0.01, 0), 1.0)
     center = round(spot / step) * step
@@ -74,9 +87,10 @@ def chain_for_day(
     quotes = []
     for exp in _fridays(day, max_days):
         T = probe.year_fraction(exp)
+        base = vrp_ratio * term_vol(true_vol, int(np.busday_count(day, exp)) or 1)
         for K in strikes:
             m = K / spot
-            sigma = _skew_vol(vrp_ratio * true_vol, m, T)
+            sigma = _skew_vol(base, m, T)
             for right in (Right.CALL, Right.PUT):
                 fair = bsm_price(spot, K, T, rate, sigma, right)
                 half = _half_spread(fair, m, T, tick)

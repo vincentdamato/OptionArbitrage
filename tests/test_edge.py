@@ -183,5 +183,6 @@ def test_break_even_is_near_one_on_a_random_walk():
     h = gbm(n=3000, seed=5)
     cfg = StudyConfig(half_spread_pct=0.0, fees_per_contract=0.0, offsets=(0, 10), multiples=(0.8, 0.9, 1.0, 1.1, 1.2))
     res = vrp_run(h, cfg)
-    be = float(res.breakeven.set_index("offset (days)").loc["all", "break-even multiple"])
-    assert 0.85 < be < 1.15
+    be = res.breakeven.set_index("offset (days)").loc["all"]
+    assert 0.85 < float(be["vs ewma"]) < 1.15
+    assert 0.85 < float(be["vs har"]) < 1.15

@@ -12,10 +12,11 @@ Two parts, both walk-forward (each forecast uses only prices before its date):
    realized: bias, RMSE, and how often realized vol came in more than 25% above the forecast (the
    screener's default stress).
 2. **Break-even multiple for a short ATM straddle.** Each month, sell a 21-trading-day ATM straddle priced
-   at an IV of ``m`` times the HAR forecast, pay a half-spread on each leg and per-contract fees, hold to
-   expiry, settle at intrinsic. The break-even ``m*`` is where the average P&L is zero. ATM is used because
-   its price barely depends on the skew, which can't be known without option data; a straddle is
-   delta-neutral at entry, so the result is about volatility, not about being long the market.
+   at an IV of ``m`` times a vol forecast (EWMA and HAR, separately), pay a half-spread on each leg and
+   per-contract fees, hold to expiry, settle at intrinsic. The break-even ``m*`` is where the average P&L
+   is zero. ATM is used because its price barely depends on the skew, which can't be known without option
+   data; a straddle is delta-neutral at entry, so the result is about volatility, not about being long the
+   market.
 
 Results depend on the cost assumptions, which are inputs, not facts; the report states them. Entries run on
 several monthly start offsets so the result doesn't hang on one calendar alignment.
@@ -48,6 +49,7 @@ class StudyConfig:
     offsets: tuple[int, ...] = (0, 5, 10, 15)
     stress: float = 0.25
     yearly_multiple: float = 1.20
+    forecasters: tuple[str, ...] = ("ewma", "har")  # the first one drives the curve and the yearly table
     source: str = "unknown"
     spot_scale: float = 1.0  # e.g. 0.1 to size the straddle like XSP from SPX levels
 
@@ -108,6 +110,13 @@ def straddle_trades(history: pd.DataFrame, fc: pd.DataFrame, cfg: StudyConfig) -
     pos = {d: i for i, d in enumerate(history.index)}
     rows = []
     T = cfg.horizon / TRADING_DAYS
+    for method in cfg.forecasters:
+        rows += _straddles_for(history, fc, cfg, method, close, pos, T)
+    return pd.DataFrame(rows)
+
+
+def _straddles_for(history, fc, cfg, method, close, pos, T) -> list[dict]:
+    rows = []
     for offset in cfg.offsets:
         dates = [
             d for d in fc.index if pos[d] >= cfg.warmup + offset and (pos[d] - cfg.warmup - offset) % cfg.horizon == 0
@@ -116,7 +125,7 @@ def straddle_trades(history: pd.DataFrame, fc: pd.DataFrame, cfg: StudyConfig) -
             i = pos[d]
             S0 = float(close.iloc[i]) * cfg.spot_scale
             ST = float(close.iloc[i + cfg.horizon]) * cfg.spot_scale
-            f = float(fc.loc[d, "har"])
+            f = float(fc.loc[d, method])
             for m in cfg.multiples:
                 iv = m * f
                 call = bsm_price(S0, S0, T, 0.0, iv, "C")
@@ -127,6 +136,7 @@ def straddle_trades(history: pd.DataFrame, fc: pd.DataFrame, cfg: StudyConfig) -
                 pnl = cfg.multiplier * (received - payoff) - 2 * cfg.fees_per_contract
                 rows.append(
                     {
+                        "forecaster": method,
                         "offset": offset,
                         "date": d,
                         "year": d.year,
@@ -138,7 +148,7 @@ def straddle_trades(history: pd.DataFrame, fc: pd.DataFrame, cfg: StudyConfig) -
                         "pnl / premium": pnl / (cfg.multiplier * prem),
                     }
                 )
-    return pd.DataFrame(rows)
+    return rows
 
 
 def _breakeven(sub: pd.DataFrame) -> float:
@@ -151,17 +161,18 @@ def _breakeven(sub: pd.DataFrame) -> float:
 
 
 def breakeven_table(st: pd.DataFrame) -> pd.DataFrame:
-    rows = []
-    for offset, sub in st.groupby("offset"):
-        rows.append({"offset (days)": offset, "entries": sub["date"].nunique(), "break-even multiple": _breakeven(sub)})
-    rows.append(
-        {
-            "offset (days)": "all",
-            "entries": st.drop_duplicates(["offset", "date"]).shape[0],
-            "break-even multiple": _breakeven(st),
-        }
-    )
-    return pd.DataFrame(rows)
+    """Break-even multiple per start offset (rows) and forecaster (columns)."""
+    out = {}
+    for method, by_m in st.groupby("forecaster", sort=False):
+        col = {str(off): _breakeven(sub) for off, sub in by_m.groupby("offset")}
+        col["all"] = _breakeven(by_m)
+        out[f"vs {method}"] = col
+    df = pd.DataFrame(out)
+    df.insert(0, "offset (days)", df.index)
+    first = st[st["forecaster"] == st["forecaster"].iloc[0]]
+    counts = first.drop_duplicates(["offset", "date"]).groupby("offset").size()
+    df.insert(1, "entries", [int(counts.get(int(o), 0)) if o != "all" else int(counts.sum()) for o in df.index])
+    return df.reset_index(drop=True)
 
 
 def yearly_table(st: pd.DataFrame, multiple: float) -> pd.DataFrame:
@@ -187,7 +198,7 @@ def run(history: pd.DataFrame, cfg: StudyConfig | None = None) -> StudyResult:
         forecast_stats(fc, cfg.stress),
         st,
         breakeven_table(st),
-        yearly_table(st, cfg.yearly_multiple),
+        yearly_table(st[st["forecaster"] == cfg.forecasters[0]], cfg.yearly_multiple),
         (f"{history.index[0]:%Y-%m-%d}", f"{history.index[-1]:%Y-%m-%d}"),
     )
 
@@ -217,7 +228,7 @@ def write_report(result: StudyResult, out_dir: str | Path) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     result.forecasts.to_csv(out / "forecasts.csv")
     result.straddles.to_csv(out / "straddles.csv", index=False)
-    st = result.straddles
+    st = result.straddles[result.straddles["forecaster"] == cfg.forecasters[0]]
     curve = st.groupby("multiple")["pnl / premium"].agg(["mean", "median", "min"]).reset_index()
     curve["share losing"] = st.groupby("multiple")["pnl / premium"].apply(lambda s: float((s < 0).mean())).values
     worst = st[np.isclose(st["multiple"], cfg.yearly_multiple)].nsmallest(5, "pnl / premium")[
@@ -241,15 +252,15 @@ better). The last column is how often realized vol beat the screener's default s
 
 ## 2. How rich does implied vol need to be?
 
-Short ATM straddle, IV set to a multiple of the HAR forecast. Break-even multiple per start offset:
+Short ATM straddle, IV set to a multiple of each forecast. Break-even multiple per start offset and forecaster:
 
 {_md(result.breakeven)}
 
-P&L per unit of premium received, all entries:
+P&L per unit of premium received, all entries, IV as a multiple of the {cfg.forecasters[0].upper()} forecast:
 
 {_md(curve)}
 
-## 3. The bad years, at {cfg.yearly_multiple:.2f}x
+## 3. The bad years, at {cfg.yearly_multiple:.2f}x the {cfg.forecasters[0].upper()} forecast
 
 {_md(result.yearly)}
 
@@ -260,7 +271,7 @@ Worst five entries at {cfg.yearly_multiple:.2f}x (forecast is annualized vol; mo
 
 ## Reading this
 
-The break-even multiple is the ATM IV, divided by the HAR forecast, that a short straddle needed just to pay
+The break-even multiple is the ATM IV, divided by the forecast, that a short straddle needed just to pay
 the realized path and the assumed costs over this sample. It says nothing about whether implied vol was
 actually that high. That needs option data: record chains with `optarb record` and compare each expiry's
 `IV/forecast` from `optarb edge` against this hurdle.
