@@ -38,16 +38,11 @@ jobs:
             echo; echo '---'; echo '# Same test with ATM vol at 0.9 x VIX'
             cat reports/public-atm90/report.md
           } >> "$GITHUB_STEP_SUMMARY"
-          python - <<'PY'
-          from pathlib import Path
-          fetch = Path("fetch.txt").read_text().replace("%", "%25").replace("\n", "%0A")
-          print(f"::notice title=fetch::{fetch[:6000]}")
-          for name in ("public", "public-atm90"):
-              text = Path(f"reports/{name}/report.md").read_text()
-              for part in range(0, len(text), 30000):
-                  msg = text[part : part + 30000].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-                  print(f"::notice title={name} part {part // 30000 + 1}::{msg}")
-          PY
+      - name: Print the reports to the log
+        run: |
+          for name in public public-atm90; do
+            echo "===== reports/$name/report.md"; cat "reports/$name/report.md"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: public-study-reports
