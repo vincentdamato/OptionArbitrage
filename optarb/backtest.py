@@ -38,10 +38,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from optarb.arbitrage import SELL
+from optarb.arbitrage import BUY, SELL
 from optarb.history import before
 from optarb.models import CONTRACT_MULTIPLIER, ExerciseStyle, OptionsChain, Right
-from optarb.strategies import Candidate, EdgeConfig, expiry_pnl, screen
+from optarb.strategies import Candidate, EdgeConfig, expiry_pnl, fill_price, screen
 from optarb.tradingcal import NEW_YORK
 
 
@@ -168,7 +168,8 @@ def close_value(t: Trade, chain: OptionsChain, cfg: BacktestConfig) -> tuple[flo
             assigned = True
             per_share -= leg.quantity * intrinsic
         else:
-            per_share += leg.sign * leg.quantity * (q.bid if leg.action != SELL else q.ask)
+            closing = BUY if leg.action == SELL else SELL  # buy back a short, sell a long
+            per_share += leg.sign * leg.quantity * fill_price(q, closing, cfg.edge.slippage)
     exit_fees = (cfg.edge.commission_per_contract + cfg.edge.fee_per_contract) * sum(leg.quantity for leg in c.legs)
     pnl = CONTRACT_MULTIPLIER * per_share - c.costs - exit_fees
     if assigned:

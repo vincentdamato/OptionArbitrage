@@ -2,9 +2,11 @@
 
 This module only reads quotes. It never touches accounts, orders or positions.
 
-Credentials come from environment variables (``SCHWAB_API_KEY``, ``SCHWAB_APP_SECRET``,
-``SCHWAB_CALLBACK_URL``, ``SCHWAB_TOKEN_PATH``) and the OAuth token file is managed by
-``schwab-py``. Nothing here prints or stores them.
+Each user brings their own Schwab developer app: credentials come from that user's environment variables
+(``SCHWAB_API_KEY``, ``SCHWAB_APP_SECRET``, ``SCHWAB_CALLBACK_URL``, ``SCHWAB_TOKEN_PATH``) and the OAuth
+token file, managed by ``schwab-py``, lives in their home folder with 600 permissions. The repo ships no
+keys, and a command refuses to run without the user's own (see ``optarb.credentials``). Nothing here prints
+or stores them.
 
 ``parse_chain`` is a pure function so it can be tested on a saved payload without a network
 connection. Contracts that don't follow the standard 100-share deliverable (adjusted options
@@ -26,7 +28,8 @@ from optarb.models import CONTRACT_MULTIPLIER, ExerciseStyle, OptionQuote, Optio
 EUROPEAN_ROOTS = {"SPX", "SPXW", "XSP", "NDX", "NDXP", "RUT", "RUTW", "VIX", "VIXW", "DJX", "MRUT"}
 ENV_KEYS = ("SCHWAB_API_KEY", "SCHWAB_APP_SECRET")
 DEFAULT_TOKEN_PATH = "~/.schwab/token.json"
-DEFAULT_CALLBACK = "https://127.0.0.1:8182"
+# Schwab matches the callback character for character; override with SCHWAB_CALLBACK_URL.
+DEFAULT_CALLBACK = "https://127.0.0.1:8182/"
 
 
 def exercise_style_for(symbol: str) -> ExerciseStyle:
@@ -150,10 +153,13 @@ class SetupCheck:
     token_file: str
     token_file_exists: bool
     token_age_days: float | None
+    callback_url: str = DEFAULT_CALLBACK
+    token_in_repo: bool = False
+    token_open_to_others: bool = False
 
     @property
     def ready(self) -> bool:
-        return self.schwab_py_installed and self.api_key_set and self.app_secret_set
+        return self.schwab_py_installed and self.api_key_set and self.app_secret_set and not self.token_in_repo
 
     def problems(self) -> list[str]:
         out = []
@@ -162,14 +168,19 @@ class SetupCheck:
         elif self.schwab_py_version and self.schwab_py_version.split(".")[0] != "1":
             out.append(f"schwab-py {self.schwab_py_version} is installed; this package is written for 1.x")
         if not self.api_key_set:
-            out.append("SCHWAB_API_KEY is not set")
+            out.append("SCHWAB_API_KEY is not set to your own app key: run `optarb start` (docs/RECORDING.md)")
         if not self.app_secret_set:
-            out.append("SCHWAB_APP_SECRET is not set")
+            out.append("SCHWAB_APP_SECRET is not set to your own secret: run `optarb start` (docs/RECORDING.md)")
+        if self.token_in_repo:
+            out.append("the token file is inside the repo checkout: point SCHWAB_TOKEN_PATH at your home folder")
+        if self.token_open_to_others:
+            out.append(f"other users can read the token file: chmod 600 {self.token_file}")
         if not self.token_file_exists:
-            out.append("no token file yet: run `optarb record SPY --login` once to sign in through the browser")
+            out.append("no token file yet: run `optarb start` to sign in through the browser")
         elif self.token_age_days is not None and self.token_age_days > 6.5:
             out.append(
-                "the refresh token is about a week old and Schwab expires it at 7 days: sign in again with --login"
+                "the refresh token is about a week old and Schwab expires it at 7 days: "
+                "run `optarb start` to sign in again"
             )
         return out
 
@@ -200,18 +211,28 @@ def check_setup(token_path: str | None = None) -> SetupCheck:
         installed, ver = True, version("schwab-py")
     except Exception:
         installed, ver = False, None
+    from optarb.credentials import PLACEHOLDERS, inside_repo, readable_by_others
+
     token = Path(token_path or os.environ.get("SCHWAB_TOKEN_PATH", DEFAULT_TOKEN_PATH)).expanduser()
     age = None
     if token.exists():
         age = token_age_days(token)
+
+    def own(name: str) -> bool:
+        v = os.environ.get(name, "").strip()
+        return bool(v) and v not in PLACEHOLDERS
+
     return SetupCheck(
         schwab_py_installed=installed,
         schwab_py_version=ver,
-        api_key_set=bool(os.environ.get("SCHWAB_API_KEY")),
-        app_secret_set=bool(os.environ.get("SCHWAB_APP_SECRET")),
+        api_key_set=own("SCHWAB_API_KEY"),
+        app_secret_set=own("SCHWAB_APP_SECRET"),
         token_file=str(token),
         token_file_exists=token.exists(),
         token_age_days=age,
+        callback_url=os.environ.get("SCHWAB_CALLBACK_URL", DEFAULT_CALLBACK),
+        token_in_repo=inside_repo(token) is not None,
+        token_open_to_others=readable_by_others(token),
     )
 
 
@@ -227,19 +248,20 @@ class SchwabProvider:
 
     @classmethod
     def from_env(cls, token_path: str | None = None, interactive: bool = False) -> SchwabProvider:
+        from optarb.credentials import refuse_inside_repo, require_own_credentials, secure_token_file
+
+        key, secret = require_own_credentials()  # before anything else: no user's own keys, no run
         try:
             from schwab import auth
         except ImportError as exc:  # pragma: no cover - optional dependency
             raise ImportError("Install the Schwab extra: pip install -e '.[schwab]'") from exc
-        missing = [k for k in ENV_KEYS if not os.environ.get(k)]
-        if missing:
-            raise RuntimeError(f"Set {' and '.join(missing)} in the environment")
         callback = os.environ.get("SCHWAB_CALLBACK_URL", DEFAULT_CALLBACK)
-        token = Path(token_path or os.environ.get("SCHWAB_TOKEN_PATH", DEFAULT_TOKEN_PATH)).expanduser()
-        token.parent.mkdir(parents=True, exist_ok=True)
-        client = auth.easy_client(
-            os.environ["SCHWAB_API_KEY"], os.environ["SCHWAB_APP_SECRET"], callback, str(token), interactive=interactive
+        token = refuse_inside_repo(
+            Path(token_path or os.environ.get("SCHWAB_TOKEN_PATH", DEFAULT_TOKEN_PATH)), "The token file"
         )
+        secure_token_file(token)
+        client = auth.easy_client(key, secret, callback, str(token), interactive=interactive)
+        secure_token_file(token)  # schwab-py writes it with the default umask on first sign-in
         return cls(client)
 
     window_days: int | None = None  # split wide requests into date windows this long; see raw_chain

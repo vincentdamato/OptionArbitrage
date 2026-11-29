@@ -172,7 +172,7 @@ def test_doctor_lists_what_is_missing(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv("SCHWAB_APP_SECRET", raising=False)
     assert main(["doctor", "--token-path", str(tmp_path / "none.json")]) == 1
     out = capsys.readouterr().out
-    assert "SCHWAB_API_KEY is not set" in out and "no token file yet" in out
+    assert "SCHWAB_API_KEY is not set to your own" in out and "no token file yet" in out
 
 
 def _replay_folder(tmp_path, n=3):

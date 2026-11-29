@@ -252,6 +252,19 @@ def cmd_session(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_start(args: argparse.Namespace) -> int:
+    from optarb.setup_run import run_start
+
+    return run_start(token_path=args.token_path, symbol=args.symbol, out=args.out)
+
+
+def cmd_surface(args: argparse.Namespace) -> int:
+    from optarb.surface import build_surface, write_report
+
+    print(write_report(build_surface(load(args.snapshot)), args.out))
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Report what the Schwab setup is missing. Prints only yes/no facts, never a key, secret or token."""
     from optarb.providers.schwab import check_setup
@@ -262,10 +275,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"schwab-py installed      {yn(c.schwab_py_installed)}"
         + (f" ({c.schwab_py_version})" if c.schwab_py_version else "")
     )
-    print(f"SCHWAB_API_KEY set       {yn(c.api_key_set)}")
-    print(f"SCHWAB_APP_SECRET set    {yn(c.app_secret_set)}")
+    print(f"your SCHWAB_API_KEY      {yn(c.api_key_set)}")
+    print(f"your SCHWAB_APP_SECRET   {yn(c.app_secret_set)}")
     age = f", signed in {c.token_age_days:.1f} days ago" if c.token_age_days is not None else ""
-    print(f"token file present       {yn(c.token_file_exists)}{age}")
+    print(f"token file present       {yn(c.token_file_exists)}{age}  ({c.token_file})")
+    print(f"callback URL sent        {c.callback_url}  (must match the app's Callback URL exactly)")
     problems = c.problems()
     if problems:
         print("\nTo fix:")
@@ -355,6 +369,7 @@ def _edge_config(args: argparse.Namespace):
         max_quote_age_seconds=args.max_quote_age,
         n_paths=args.paths,
         drift=args.drift,
+        slippage=args.slippage,
     )
 
 
@@ -368,6 +383,9 @@ def _add_edge_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--vol-method", choices=["ewma", "har", "trailing"], default="ewma")
     p.add_argument("--stress", type=float, default=0.25, help="realized vol this much above forecast must still pay")
     p.add_argument("--min-iv-ratio", type=float, default=1.10, help="ATM IV / forecast needed to sell vol (0 = off)")
+    p.add_argument("--slippage", type=float, default=0.0,
+                   help="per leg, share of the half-spread paid beyond the bid/ask (0.25 = a quarter more; "
+                   "negative = fills inside the spread)")  # fmt: skip
     p.add_argument("--max-spread-pct", type=float, default=25.0, help="skip legs wider than this percent of mid")
     p.add_argument("--min-size", type=int, default=0)
     p.add_argument("--max-quote-age", type=float, default=None)
@@ -710,6 +728,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_cost_args(p)
     p.set_defaults(func=cmd_session)
 
+    p = sub.add_parser("start", help="first Schwab run in one go: keys, sign-in, one snapshot, schedule line")
+    p.add_argument("--token-path", default=None)
+    p.add_argument("--symbol", default="$XSP")
+    p.add_argument("--out", default="data/recorded")
+    p.set_defaults(func=cmd_start)
+
+    p = sub.add_parser("surface", help="arbitrage-free vol surface (SVI per expiry, SSVI across) for a snapshot")
+    p.add_argument("snapshot", help="a .parquet snapshot")
+    p.add_argument("--out", default="reports/surface/report.md")
+    p.set_defaults(func=cmd_surface)
+
     p = sub.add_parser("doctor", help="check the Schwab setup without printing any secret")
     p.add_argument("--token-path", default=None)
     p.set_defaults(func=cmd_doctor)
@@ -873,8 +902,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from optarb.credentials import CredentialsError
+    from optarb.setup_run import load_env_file
+
+    load_env_file()  # ~/.optarb.env (or $OPTARB_ENV), never overriding what is already set
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except CredentialsError as exc:  # no credentials of the user's own: say how to fix it, no traceback
+        print(f"optarb: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover

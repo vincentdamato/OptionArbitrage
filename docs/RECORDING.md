@@ -11,36 +11,62 @@ day, and building a forward record nobody can say was cherry-picked. The premium
 years of Cboe's free VIX and strategy-index files (see [DATA.md](DATA.md)); only the recording can test the
 screener's own spreads on real quotes, and that record grows from the day you start.
 
+## Every user brings their own Schwab login
+
+This repo ships no API keys, secrets or tokens, and none are shared. Each person who runs it needs:
+
+- their own Schwab brokerage login and their own **Schwab developer account** at
+  [developer.schwab.com](https://developer.schwab.com);
+- their own developer app with **Market Data Production** access, which gives them their own App Key and
+  Secret;
+- their own sign-in, which leaves a token in their own home folder.
+
+The tool enforces this. Every command that reads from Schwab (`start`, `scan`, `record`, `session`, `collect`,
+`history`) refuses to run without `SCHWAB_API_KEY` and `SCHWAB_APP_SECRET` set to the user's own values, and says to run
+`optarb start`. The settings file (`~/.optarb.env`) and the token (`~/.schwab/token.json`) live in the user's
+home folder with permissions 600, so other accounts on the machine can't read them; `optarb doctor` flags a
+token that others can read. Both are refused if pointed inside a checkout of this repo, `.gitignore` covers
+them anyway, and CI runs a secret scan over the whole git history on every push. Don't share your key,
+secret or token with anyone, including people you share the code with: each of them signs up for their own.
+
 ## 1. Check the Schwab developer app
 
-You need a Schwab brokerage login and a developer app with market data access. If you're not sure the app
-you made earlier still works:
+You need a Schwab brokerage login and a developer app with market data access, both in your own name.
 
-1. Sign in at [developer.schwab.com](https://developer.schwab.com) and open **Dashboard**, then **Apps**.
-2. Look at the app's status:
-   - **Ready For Use**: good. Open the app and copy the **App Key** and **Secret**.
-   - **Approved - Pending**: Schwab hasn't finished approving it. Wait; it usually takes a few business days.
-   - Not listed, or anything else: create a new one (next step).
-3. To create one: **Create App**, pick the **Market Data Production** API product, and set the callback
-   URL to exactly `https://127.0.0.1:8182`. If the form also asks for Accounts and Trading Production,
-   that's allowed, but optarb never calls those endpoints. Wait for **Ready For Use**.
-4. Open the app and check its callback URL is exactly `https://127.0.0.1:8182` (no trailing slash). If
-   it's something else, set `SCHWAB_CALLBACK_URL` to match it.
+1. Sign in at [developer.schwab.com](https://developer.schwab.com), open **Dashboard**, then **Apps**.
+2. The app should show API product **Market Data Production**, environment **Production** and status
+   **Ready For Use**. **Approved - Pending** means Schwab hasn't finished approving it: wait. No app: use
+   **Create App** with Market Data Production and callback URL `https://127.0.0.1:8182/`.
+3. Open **View Details** and note the **Callback URL** exactly as listed, trailing slash included.
+   optarb sends `https://127.0.0.1:8182/` unless you set `SCHWAB_CALLBACK_URL`, and Schwab compares the two
+   character for character. If yours differs, set the variable to match rather than editing the app:
+   a change to the app can send it back for approval. `optarb doctor` prints the value it will send.
 
-## 2. Install and sign in once
+Keep the App Key (Client ID) and Secret to yourself: they go in `~/.optarb.env` on your machine and
+nowhere else, not in the repo, a screenshot, a chat or an issue. If either has been shown to anyone,
+regenerate the secret from the app's page and run `optarb start` again to save the new one.
+
+## 2. Sign in once: `optarb start`
 
 ```bash
 pip install -e ".[schwab]"
-cp deploy/optarb.env.example ~/.optarb.env && chmod 600 ~/.optarb.env   # then put your key and secret in it
-set -a && . ~/.optarb.env && set +a
-
-optarb doctor                              # yes/no checks; never prints a secret
-optarb record '$XSP' --login --count 1     # opens the browser: sign in to Schwab and approve
+optarb start
 ```
 
-After you approve, the browser lands on `https://127.0.0.1:8182/...` with a certificate warning. That is
-expected: schwab-py reads the code from that address and saves a token to `~/.schwab/token.json`. One
-snapshot then lands in `data/recorded/$XSP/`.
+`optarb start` does the whole first run, in four steps:
+
+1. Asks for the App Key, the Secret (not shown as you type) and the callback URL, and saves them to
+   `~/.optarb.env`, readable by you alone. Every `optarb` command reads that file, so nothing has to be
+   exported by hand.
+2. Opens the browser to sign in to Schwab. After you approve, the browser lands on
+   `https://127.0.0.1:8182/...` with a certificate warning. That is expected: schwab-py reads the code from
+   that address and saves a token to `~/.schwab/token.json`.
+3. Records one XSP snapshot into `data/recorded/$XSP/` and prints its ATM vol and 25-delta risk reversal
+   per expiry from the fitted surface, so you can see the data is real.
+4. Prints the one scheduler line for your machine (cron, or Windows Task Scheduler).
+
+Schwab's sign-in lasts 7 days. `optarb doctor` says when it is about to lapse; run `optarb start` again
+then. It skips the questions it already has answers to.
 
 ## 3. Check the schedule, then run it
 

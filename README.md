@@ -100,6 +100,11 @@ trading day, from a cron job, a systemd timer, a launchd agent or a terminal. `o
 flags crossed, delayed, stale or narrow chains, broken parity, and missed slots. Full setup, including
 the Schwab developer app and the weekly sign-in: [docs/RECORDING.md](docs/RECORDING.md).
 
+Each user signs in with their own Schwab developer account and app. The repo ships no keys or tokens, the
+Schwab commands refuse to run without the user's own `SCHWAB_API_KEY` and `SCHWAB_APP_SECRET`, and the token
+stays in that user's home folder with 600 permissions. Anyone you share the code with signs up for their own
+at [developer.schwab.com](https://developer.schwab.com).
+
 ```bash
 pip install -e ".[schwab]"
 optarb doctor
@@ -132,6 +137,8 @@ exchange data usually can't be redistributed. Share the reports, not the quotes.
 | `check-data` | data-quality and schedule checks on a snapshot folder |
 | `import-vendor` | load end-of-day option files you already have (ORATS or Cboe DataShop layout) |
 | `history` | daily bars from Schwab to CSV |
+| `start` | first Schwab run: your own key and secret, the sign-in, one snapshot, the scheduler line |
+| `surface` | arbitrage-free vol surface (SVI per expiry, SSVI overall) on one snapshot: [docs/PRICING.md](docs/PRICING.md) |
 | `doctor` | Schwab setup check, without printing any secret |
 | `record`, `session` | ad hoc recording, and recording plus the arbitrage study |
 | `scan`, `forwards`, `greeks`, `study` | no-arbitrage checks, implied forwards, IV and Greeks, the arbitrage study |
@@ -157,6 +164,9 @@ optarb/
   simmarket.py     synthetic GARCH market with a known vol premium
   arbitrage.py     the no-arbitrage checks, executable pricing, costs
   forwards.py      implied forward and discount factor per expiry
+  surface.py       SVI and SSVI vol surface with butterfly and calendar checks, ATM skew, 25d risk reversal
+  credentials.py   each user's own Schwab key, secret and token, kept out of the repo
+  setup_run.py     `optarb start`, the one-command first run
   pricing.py       BSM, Black-76, CRR American, Greeks, implied vol
   greeks.py        IV and Greeks per quote, surface summary, vendor comparison
   study.py         the arbitrage study and report
@@ -164,7 +174,7 @@ optarb/
   cli.py           the optarb command line
   providers/       Schwab (read-only), recorded-JSON replay, synthetic
 deploy/            cron, systemd, launchd and env-file examples for the collector
-docs/              EVIDENCE, DATA, RECORDING, ARBITRAGE, examples/, results/
+docs/              EVIDENCE, DATA, RECORDING, PRICING, ARBITRAGE, examples/, results/
 tests/             pytest suite, run in CI on Python 3.11, 3.12 and 3.13
 app.py             Streamlit dashboard for the arbitrage checks (pip install -e ".[app]")
 ```

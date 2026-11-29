@@ -30,9 +30,7 @@ from optarb.snapshot import save
 from optarb.tradingcal import NEW_YORK, is_trading_day, next_trading_day, session
 
 _STAMP = re.compile(r"_(\d{8}T\d{6}Z)\.parquet$")
-AUTH_HINT = (
-    "Schwab sign-in has lapsed (refresh tokens last 7 days). Run `optarb doctor`, then `optarb record SPY --login`."
-)
+AUTH_HINT = "Schwab sign-in has lapsed (refresh tokens last 7 days). Run `optarb start` to sign in again."
 
 
 @dataclass(frozen=True)

@@ -73,6 +73,7 @@ class EdgeConfig:
     min_size: int = 0
     max_quote_age_seconds: float | None = None
     naked_margin_pct: float = 0.15  # broad index; single stocks and ETFs are usually 0.20
+    slippage: float = 0.0  # per leg, as a share of the half-spread paid beyond the bid or ask (< 0: inside it)
 
     def scan_config(self) -> ScanConfig:
         return ScanConfig(
@@ -237,8 +238,17 @@ def trading_days_between(start: date, end: date) -> int:
     return max(int(np.busday_count(start + timedelta(days=1), end + timedelta(days=1))), 1)
 
 
-def _leg(q: OptionQuote, action: str) -> StrategyLeg:
-    return StrategyLeg(action, q.right, q.strike, q.expiration, q.ask if action == BUY else q.bid, q.mid)
+def fill_price(q: OptionQuote, action: str, slippage: float = 0.0) -> float:
+    """Executable price per share: the ask to buy and the bid to sell, moved by ``slippage`` times the
+    half-spread against you (or toward the mid when negative). A sale never fills below zero."""
+    half = (q.ask - q.bid) / 2
+    if action == BUY:
+        return q.ask + slippage * half
+    return max(q.bid - slippage * half, 0.0)
+
+
+def _leg(q: OptionQuote, action: str, slippage: float = 0.0) -> StrategyLeg:
+    return StrategyLeg(action, q.right, q.strike, q.expiration, fill_price(q, action, slippage), q.mid)
 
 
 def _atm_iv(iv: pd.DataFrame, forward: float) -> float | None:
@@ -298,6 +308,10 @@ def _verticals(
 
 def build_candidates(chain: OptionsChain, cfg: EdgeConfig, iv_table: pd.DataFrame | None = None) -> list[Candidate]:
     """Every candidate structure on the chain within the config's expiry, delta and width limits (unscored)."""
+
+    def leg(q: OptionQuote, action: str) -> StrategyLeg:
+        return _leg(q, action, cfg.slippage)
+
     scfg = cfg.scan_config()
     chain = fresh(chain, scfg)
     spot = chain.underlying.mid
@@ -366,10 +380,10 @@ def build_candidates(chain: OptionsChain, cfg: EdgeConfig, iv_table: pd.DataFram
 
         if "put_credit_spread" in cfg.structures:
             for s, lg in put_v:
-                add("put_credit_spread", (_leg(s, SELL), _leg(lg, BUY)))
+                add("put_credit_spread", (leg(s, SELL), leg(lg, BUY)))
         if "call_credit_spread" in cfg.structures:
             for s, lg in call_v:
-                add("call_credit_spread", (_leg(s, SELL), _leg(lg, BUY)))
+                add("call_credit_spread", (leg(s, SELL), leg(lg, BUY)))
         if "iron_condor" in cfg.structures:
             for ps, pl in put_v:
                 for cs, cl in call_v:
@@ -378,7 +392,7 @@ def build_candidates(chain: OptionsChain, cfg: EdgeConfig, iv_table: pd.DataFram
                         continue
                     if abs((ps.strike - pl.strike) - (cl.strike - cs.strike)) > 1e-9:
                         continue
-                    add("iron_condor", (_leg(ps, SELL), _leg(pl, BUY), _leg(cs, SELL), _leg(cl, BUY)))
+                    add("iron_condor", (leg(ps, SELL), leg(pl, BUY), leg(cs, SELL), leg(cl, BUY)))
         atm_put = min(puts, key=lambda q: abs(q.strike - fwd)) if puts else None
         atm_call = next((c for c in calls if atm_put is not None and c.strike == atm_put.strike), None)
         have_atm = atm_put is not None and atm_call is not None
@@ -392,27 +406,27 @@ def build_candidates(chain: OptionsChain, cfg: EdgeConfig, iv_table: pd.DataFram
                     if _usable(wing, BUY, scfg) and _usable(c_wing, BUY, scfg):
                         add(
                             "iron_butterfly",
-                            (_leg(atm_put, SELL), _leg(wing, BUY), _leg(atm_call, SELL), _leg(c_wing, BUY)),
+                            (leg(atm_put, SELL), leg(wing, BUY), leg(atm_call, SELL), leg(c_wing, BUY)),
                         )
         if "cash_secured_put" in cfg.structures:
             lo, hi = cfg.short_delta
             for p in puts:
                 d = deltas.get((Right.PUT, p.strike))
                 if d is not None and lo <= abs(d) <= hi and _usable(p, SELL, scfg):
-                    add("cash_secured_put", (_leg(p, SELL),), capital=CONTRACT_MULTIPLIER * p.strike - 100 * p.bid)
+                    add("cash_secured_put", (leg(p, SELL),), capital=CONTRACT_MULTIPLIER * p.strike - 100 * p.bid)
         long_ok = have_atm and _usable(atm_put, BUY, scfg) and _usable(atm_call, BUY, scfg)
         if long_ok and "long_straddle" in cfg.structures:
-            add("long_straddle", (_leg(atm_call, BUY), _leg(atm_put, BUY)))
+            add("long_straddle", (leg(atm_call, BUY), leg(atm_put, BUY)))
         naked = cfg.naked_margin_pct * spot * CONTRACT_MULTIPLIER
         short_ok = have_atm and _usable(atm_put, SELL, scfg) and _usable(atm_call, SELL, scfg)
         if short_ok and "short_straddle" in cfg.structures:
-            add("short_straddle", (_leg(atm_call, SELL), _leg(atm_put, SELL)), capital=naked)
+            add("short_straddle", (leg(atm_call, SELL), leg(atm_put, SELL)), capital=naked)
         if "short_strangle" in cfg.structures:
             for ps, _ in put_v:
                 for cs, _ in call_v:
                     dp, dc = deltas.get((Right.PUT, ps.strike)), deltas.get((Right.CALL, cs.strike))
                     if dp is not None and dc is not None and abs(abs(dp) - abs(dc)) <= 0.05:
-                        add("short_strangle", (_leg(ps, SELL), _leg(cs, SELL)), capital=naked)
+                        add("short_strangle", (leg(ps, SELL), leg(cs, SELL)), capital=naked)
     # de-duplicate (the strangle loop sees each short pair once per wing)
     seen, unique = set(), []
     for c in out:
