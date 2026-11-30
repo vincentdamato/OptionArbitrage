@@ -28,6 +28,31 @@ why the screener only trades defined risk. The free data can't price the screene
 real-chain test runs forward on your recording. Details, sources and caveats:
 [docs/EVIDENCE.md](docs/EVIDENCE.md) and [docs/DATA.md](docs/DATA.md).
 
+![Results: mean P&L per credit for the short S&P 500 straddle, 1991-2026, and max drawdown of Cboe's strategy indexes](docs/img/results.svg)
+
+| Result (Cboe free data, Jan 1991 to Oct 2026) | At VIX | At 0.9 x VIX |
+|---|---|---|
+| Short 30-day straddle, mean P&L per $1 of credit, all 430 trades (t) | 0.235 (7.7) | 0.151 (4.6) |
+| Same, entries with IV at least 1.10 times forecast (t) | 0.245 (8.8) | 0.180 (4.0) |
+| Same, weakest five years, 2020 to 2024 (t) | 0.133 (1.5) | 0.038 (0.1) |
+| Worst single trade, in credits | -7.8 | -8.8 |
+| Gated entries opened mid-February to April 2020, in credits | -2.7 | -4.8 |
+
+| Cboe index | Annual return | Max drawdown |
+|---|---|---|
+| S&P 500 | 9.4% | -56.8% |
+| PUT (short put) | 9.2% | -37.1% |
+| CNDR (iron condor) | 5.3% | -19.8% |
+| BFLY (iron butterfly) | 3.6% | -54.9% |
+
+The pricing layer (`optarb surface`) on a synthetic chain with a known 18% vol: the fitted ATM IV came back
+at 18.0 to 18.2% on all 9 expiries, raw SVI stayed inside the bid/ask on 95 to 100% of strikes, and both
+fits passed the calendar check. That is a test of the code, not a market result; see
+[docs/PRICING.md](docs/PRICING.md).
+
+Past results, and results on synthetic data, do not predict future returns. Read [Disclaimer](#disclaimer)
+before using any of this.
+
 ## Try it in five minutes (no account needed)
 
 ```bash
@@ -179,11 +204,20 @@ tests/             pytest suite, run in CI on Python 3.11, 3.12 and 3.13
 app.py             Streamlit dashboard for the arbitrage checks (pip install -e ".[app]")
 ```
 
-## Not advice
+## Disclaimer
 
-This is research software. Nothing here is a recommendation to trade. Short-volatility trades make small
-gains most months and can lose many months of gains in one; a defined-risk spread caps the loss per trade,
-not the number of trades that can lose together.
+- **Not investment advice.** optarb is research and education software. Nothing in this repository is a
+  recommendation to buy or sell any security or option, and the authors are not acting as your adviser.
+- **Read-only.** It reads market data and never connects to a brokerage account, places an order or moves
+  money. Any trade you make is your own decision, made elsewhere.
+- **Results don't predict returns.** The studies use historical and synthetic data, assumed spreads and
+  simplified fills. Real fills, skew, margin and taxes can make a trade that tested well lose money.
+  Short-volatility trades make small gains most months and can lose many months of gains in one; a
+  defined-risk spread caps the loss per trade, not the number of trades that can lose together.
+- **Your data, your terms.** Each user brings their own Schwab developer account and is responsible for
+  following Schwab's API terms and the terms of any data source they use. The repository ships no keys
+  and no licensed data.
+- **No warranty.** The software is provided as is, under the MIT license; see [LICENSE](LICENSE).
 
 ## License
 

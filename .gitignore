@@ -152,3 +152,5 @@ secrets.toml
 *.key
 # Study output and local data
 reports/
+# study output tables are regenerated; keep the reports, not the CSVs
+docs/results/**/*.csv
