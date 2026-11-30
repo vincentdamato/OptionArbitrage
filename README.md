@@ -144,8 +144,19 @@ VIX and the S&P 500. `optarb public-study` runs the history test on them. The sa
 runners from `.github/workflows/public-study.yml`. What the free files can and can't test, and what their
 terms allow: [docs/DATA.md](docs/DATA.md).
 
-Downloaded and recorded data stay on your machine: `data/` and `reports/` are in `.gitignore`, because
-exchange data usually can't be redistributed. Share the reports, not the quotes.
+**Keep the real data private, and still let people check the results.** Schwab's terms bar
+redistributing its market data, so recordings stay on your machine (`data/` and `reports/` are in
+`.gitignore`) and `optarb guard`, run in CI, fails if anything that looks like a recording is committed. What
+gets published is aggregates and fingerprints:
+
+- `optarb manifest` writes a SHA-256 and row count for every recorded file, with no prices, to
+  `docs/results/real_chain/manifest.json`. `optarb manifest --verify` proves later runs used the same files.
+- The real-chain test's settings were locked on 2026-11-30, before any recorded chain was tested, with a pass
+  rule fixed in advance: [docs/PREREGISTRATION.md](docs/PREREGISTRATION.md).
+- `optarb realtest --history closes.csv` checks the rules hash and the manifest, tests only snapshots taken
+  after the lock date with fills beyond the real bid and ask, splits out stress windows, and writes
+  `docs/results/real_chain/summary.md` (aggregates only). The per-trade report, with strikes and prices,
+  stays in `reports/realtest`.
 
 ## Commands
 
@@ -160,6 +171,8 @@ exchange data usually can't be redistributed. Share the reports, not the quotes.
 | `public-study` | the history test on those files: premium, gate, five-year periods, crashes |
 | `collect` | scheduled recording (`--due`, `--forever`, `--plan`) |
 | `check-data` | data-quality and schedule checks on a snapshot folder |
+| `manifest`, `realtest` | fingerprints of your recordings, and the locked real-chain test |
+| `guard` | fail if raw market data or a file over 1 MB is tracked in git |
 | `import-vendor` | load end-of-day option files you already have (ORATS or Cboe DataShop layout) |
 | `history` | daily bars from Schwab to CSV |
 | `start` | first Schwab run: your own key and secret, the sign-in, one snapshot, the scheduler line |
@@ -191,6 +204,7 @@ optarb/
   forwards.py      implied forward and discount factor per expiry
   surface.py       SVI and SSVI vol surface with butterfly and calendar checks, ATM skew, 25d risk reversal
   credentials.py   each user's own Schwab key, secret and token, kept out of the repo
+  integrity.py     raw-data guard, data manifest, locked rules and the real-chain test summary
   setup_run.py     `optarb start`, the one-command first run
   pricing.py       BSM, Black-76, CRR American, Greeks, implied vol
   greeks.py        IV and Greeks per quote, surface summary, vendor comparison
@@ -199,7 +213,8 @@ optarb/
   cli.py           the optarb command line
   providers/       Schwab (read-only), recorded-JSON replay, synthetic
 deploy/            cron, systemd, launchd and env-file examples for the collector
-docs/              EVIDENCE, DATA, RECORDING, PRICING, ARBITRAGE, examples/, results/
+docs/              EVIDENCE, DATA, RECORDING, PRICING, PREREGISTRATION, ARBITRAGE, examples/, results/
+research/          locked_rules.json, the real-chain test settings fixed in advance
 tests/             pytest suite, run in CI on Python 3.11, 3.12 and 3.13
 app.py             Streamlit dashboard for the arbitrage checks (pip install -e ".[app]")
 ```

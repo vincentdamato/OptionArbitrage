@@ -459,6 +459,71 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_guard(args: argparse.Namespace) -> int:
+    from optarb.integrity import raw_data_problems, tracked_files
+
+    found = raw_data_problems(tracked_files())
+    for line in found:
+        print(f"raw data or oversized file tracked: {line}")
+    print("no raw market data tracked" if not found else f"{len(found)} file(s) must come out of git")
+    return 1 if found else 0
+
+
+def cmd_manifest(args: argparse.Namespace) -> int:
+    import json
+
+    from optarb.integrity import build_manifest, verify_manifest
+
+    if args.verify:
+        problems = verify_manifest(json.loads(Path(args.out).read_text()), args.store)
+        for line in problems:
+            print(line)
+        print("every listed file matches" if not problems else f"{len(problems)} file(s) differ from the manifest")
+        return 1 if problems else 0
+    body = build_manifest(args.store)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(body, indent=1) + "\n")
+    t = body["totals"]
+    print(f"{args.out}: {t['days']} days, {t['snapshots']} snapshots, {t['rows']:,} rows, no prices")
+    return 0
+
+
+def cmd_realtest(args: argparse.Namespace) -> int:
+    import json
+
+    from optarb.backtest import run, write_report
+    from optarb.history import load_csv
+    from optarb.integrity import load_rules, public_summary, registered_hash, verify_manifest
+    from optarb.store import SnapshotStore
+
+    rules = load_rules()
+    if registered_hash() != rules.sha256:
+        print("research/locked_rules.json does not match the hash in docs/PREREGISTRATION.md: re-lock it there first")
+        return 2
+    manifest_sha = None
+    if Path(args.manifest).is_file():
+        manifest = json.loads(Path(args.manifest).read_text())
+        problems = verify_manifest(manifest, args.store)
+        if problems:
+            print(f"{len(problems)} recorded file(s) differ from {args.manifest}, e.g. {problems[0]}")
+            return 2
+        manifest_sha = manifest["sha256"]
+    chains = [c for c in SnapshotStore(args.store).chains(args.symbol) if c.asof.date() >= rules.locked_on]
+    if not chains:
+        print(
+            f"no recorded chains on or after {rules.locked_on}: run `optarb start`, then leave `optarb collect` running"
+        )
+        return 1
+    history = load_csv(args.history)
+    result = run(chains, history, rules.backtest_config())
+    private = write_report(result, args.out, title="Real-chain test (private: holds per-trade prices)")
+    public = Path(args.public)
+    public.parent.mkdir(parents=True, exist_ok=True)
+    public.write_text(public_summary(result, rules, history, manifest_sha))
+    print(f"private report: {private}\npublic summary (aggregates only): {public}")
+    return 0
+
+
 def cmd_simulate_market(args: argparse.Namespace) -> int:
     from optarb.simmarket import simulate_market
 
@@ -787,6 +852,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-american", action="store_true", help="trade American chains, with early assignment")
     _add_edge_args(p)
     p.set_defaults(func=cmd_backtest)
+
+    p = sub.add_parser("guard", help="fail if raw market data or an oversized file is tracked in git")
+    p.set_defaults(func=cmd_guard)
+
+    p = sub.add_parser("manifest", help="hashes and row counts of your recordings, with no prices, to publish")
+    p.add_argument("store", nargs="?", default="data/live")
+    p.add_argument("--out", default="docs/results/real_chain/manifest.json")
+    p.add_argument("--verify", action="store_true", help="check the recordings still match the manifest")
+    p.set_defaults(func=cmd_manifest)
+
+    p = sub.add_parser("realtest", help="the locked real-chain test on your recordings; writes a public summary")
+    p.add_argument("store", nargs="?", default="data/live")
+    p.add_argument("--history", required=True, help="CSV of daily index closes, e.g. from `optarb history`")
+    p.add_argument("--symbol", default=None)
+    p.add_argument("--manifest", default="docs/results/real_chain/manifest.json")
+    p.add_argument("--public", default="docs/results/real_chain/summary.md", help="aggregates only, safe to commit")
+    p.add_argument("--out", default="reports/realtest")
+    p.set_defaults(func=cmd_realtest)
 
     p = sub.add_parser("simulate-market", help="synthetic daily chains with a known vol premium, for the backtest")
     p.add_argument("--out", default="data/simmarket")

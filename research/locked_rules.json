@@ -1,0 +1,46 @@
+{
+  "locked_on": "2026-11-30",
+  "purpose": "Settings for the real-chain test, fixed before any recorded Schwab chain is tested. Only snapshots taken on or after locked_on count as out of sample. Changing anything here means a new lock date and a new hash in docs/PREREGISTRATION.md.",
+  "backtest": {
+    "start_equity": 100000.0,
+    "risk_per_trade": 0.02,
+    "max_open": 4,
+    "min_days_between_entries": 5,
+    "min_history_days": 300,
+    "allow_american": false,
+    "take_profit": 0.5,
+    "stop_loss": 2.0,
+    "exit_dte": 1
+  },
+  "edge": {
+    "structures": ["put_credit_spread", "call_credit_spread", "iron_condor", "iron_butterfly"],
+    "min_dte": 5,
+    "max_dte": 60,
+    "short_delta": [0.08, 0.35],
+    "max_wing_steps": 4,
+    "max_width_pct": 0.06,
+    "commission_per_contract": 0.65,
+    "fee_per_contract": 0.0,
+    "exercise_fee": 0.0,
+    "vol_method": "ewma",
+    "vol_stress": 0.25,
+    "min_iv_ratio": 1.1,
+    "min_ev": 0.0,
+    "max_cost_share": 0.5,
+    "n_paths": 20000,
+    "seed": 0,
+    "drift": "carry",
+    "max_spread_pct": 25.0,
+    "min_open_interest": 0,
+    "min_size": 0,
+    "max_quote_age_seconds": null,
+    "naked_margin_pct": 0.15,
+    "slippage": 0.5
+  },
+  "stress": {
+    "drop": 0.05,
+    "days": 5,
+    "meaning": "a trade is a stress-window trade if the index fell at least 5% over the 5 trading days before it closed"
+  },
+  "pass_if": "out-of-sample mean P&L per settled trade above zero with a t-stat of at least 2, on at least 30 settled trades, after commissions and slippage"
+}
