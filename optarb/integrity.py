@@ -9,7 +9,8 @@ Three pieces, all standard library apart from pyarrow for row counts:
   no prices. Published, it shows the data exists and lets the owner prove later runs used the same files.
 - ``locked rules``: the real-chain test's settings, fixed in ``research/locked_rules.json`` before the test
   runs. Its SHA-256 is printed in ``docs/PREREGISTRATION.md`` and checked by a test, so any change to the
-  rules shows up as a dated commit.
+  rules shows up as a dated commit. Users can lock their own exits with ``lock_rules``: each set gets its
+  own file under ``research/rules/``, its own lock date and its own registered hash.
 """
 
 from __future__ import annotations
@@ -32,6 +33,9 @@ _STAMP = re.compile(r"(\d{8})T\d{6}Z")
 ROOT = Path(__file__).resolve().parent.parent
 RULES = ROOT / "research" / "locked_rules.json"
 PREREG = ROOT / "docs" / "PREREGISTRATION.md"
+RULES_DIR = ROOT / "research" / "rules"
+EXITS = ("take_profit", "stop_loss", "exit_dte", "slippage")  # slippage sits under "edge", the rest under "backtest"
+_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
 def sha256(path: str | Path) -> str:
@@ -140,7 +144,32 @@ class LockedRules:
     edge: dict
     stress_drop: float
     stress_days: int
-    sha256: str
+    sha256: str | None  # None for an exploratory set that was never locked
+    path: str = "research/locked_rules.json"
+    pass_if: str = ""
+
+    @property
+    def exits(self) -> dict:
+        return {**{k: self.backtest.get(k) for k in EXITS[:3]}, "slippage": self.edge.get("slippage")}
+
+    @property
+    def locked(self) -> bool:
+        return self.sha256 is not None
+
+    def describe(self) -> str:
+        e = self.exits
+        tp = "none" if e["take_profit"] is None else f"{e['take_profit']:.0%} of max gain"
+        sl = "none" if e["stop_loss"] is None else f"{e['stop_loss']:g}x the credit"
+        dte = "hold to expiry" if e["exit_dte"] is None else f"{e['exit_dte']} day(s) left"
+        return f"take profit {tp}, stop {sl}, close with {dte}, slippage {e['slippage']:g}"
+
+    def with_exits(self, **exits) -> LockedRules:
+        """An unlocked copy with some exits changed: fine to explore with, never published."""
+        check_exits(exits)
+        bt = {**self.backtest, **{k: v for k, v in exits.items() if k in EXITS[:3]}}
+        edge = {**self.edge, **({"slippage": exits["slippage"]} if "slippage" in exits else {})}
+        return LockedRules(self.locked_on, bt, edge, self.stress_drop, self.stress_days, None,
+                           f"{self.path} with changed exits (not locked)", self.pass_if)  # fmt: skip
 
     def backtest_config(self):
         from optarb.backtest import BacktestConfig
@@ -152,7 +181,30 @@ class LockedRules:
         return BacktestConfig(edge=EdgeConfig(**edge), **self.backtest)
 
 
-def load_rules(path: str | Path = RULES) -> LockedRules:
+def check_exits(exits: dict) -> None:
+    bad = set(exits) - set(EXITS)
+    if bad:
+        raise ValueError(f"unknown exit setting(s): {sorted(bad)}")
+    tp, sl, dte, slip = (exits.get(k) for k in EXITS)
+    if tp is not None and not 0 < tp <= 1:
+        raise ValueError("take_profit is a fraction of max gain, above 0 and at most 1")
+    if sl is not None and sl <= 0:
+        raise ValueError("stop_loss is a multiple of the credit and must be above 0")
+    if dte is not None and (int(dte) != dte or dte < 0):
+        raise ValueError("exit_dte is a whole number of days, 0 or more")
+    if "slippage" in exits and (slip is None or slip < 0):
+        raise ValueError("slippage is a share of the half-spread, 0 or more")
+
+
+def _rel(path: Path, root: Path = ROOT) -> str:
+    path = Path(path).resolve()
+    try:
+        return path.relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def load_rules(path: str | Path = RULES, root: str | Path = ROOT) -> LockedRules:
     raw = json.loads(Path(path).read_text())
     return LockedRules(
         locked_on=date.fromisoformat(raw["locked_on"]),
@@ -161,12 +213,48 @@ def load_rules(path: str | Path = RULES) -> LockedRules:
         stress_drop=raw["stress"]["drop"],
         stress_days=raw["stress"]["days"],
         sha256=sha256(path),
+        path=_rel(Path(path), Path(root)),
+        pass_if=raw.get("pass_if", ""),
     )
 
 
-def registered_hash(prereg: str | Path = PREREG) -> str | None:
-    m = re.search(r"SHA-256 of research/locked_rules\.json:\s*`([0-9a-f]{64})`", Path(prereg).read_text())
+def registered_hash(prereg: str | Path = PREREG, rules_path: str = "research/locked_rules.json") -> str | None:
+    pattern = rf"SHA-256 of {re.escape(rules_path)}:\s*`([0-9a-f]{{64}})`"
+    m = re.search(pattern, Path(prereg).read_text())
     return m.group(1) if m else None
+
+
+def lock_rules(name: str, exits: dict, base: str | Path = RULES, root: str | Path = ROOT,
+               prereg: str | Path = PREREG, today: date | None = None) -> LockedRules:  # fmt: skip
+    """Write research/rules/<name>.json from ``base`` with new exits, dated today, and register its hash.
+
+    The lock date is always today: a rule set only counts recordings made on or after the day it was fixed,
+    so it can never be fitted to data it is then tested on. An existing set is never overwritten.
+    """
+    if not _NAME.match(name):
+        raise ValueError("name: lower-case letters, digits and hyphens, e.g. tp60-stop3")
+    check_exits(exits)
+    root = Path(root)
+    out = root / "research" / "rules" / f"{name}.json"
+    if out.exists():
+        raise FileExistsError(f"{_rel(out, root)} is already locked; pick a new name")
+    raw = json.loads(Path(base).read_text())
+    for k, v in exits.items():
+        (raw["edge"] if k == "slippage" else raw["backtest"])[k] = v
+    raw["locked_on"] = (today or datetime.now(UTC).date()).isoformat()
+    raw["purpose"] = (f"Exit set '{name}', based on {_rel(Path(base), root)}. Only snapshots taken on or after "
+                      "locked_on count for it. It is never edited: lock a new name to change anything.")  # fmt: skip
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(raw, indent=2) + "\n")
+    rules = load_rules(out, root)
+    with Path(prereg).open("a") as f:
+        f.write(f"- `{name}`, locked {rules.locked_on}: {rules.describe()}. "
+                f"SHA-256 of {rules.path}: `{rules.sha256}`\n")  # fmt: skip
+    return rules
+
+
+def registered_rule_files(root: str | Path = ROOT) -> list[Path]:
+    return [Path(root) / "research" / "locked_rules.json", *sorted((Path(root) / "research" / "rules").glob("*.json"))]
 
 
 # --- real-chain test -------------------------------------------------------------------------------------
@@ -199,6 +287,8 @@ def _stats(pnls: list[float]) -> dict:
 
 def public_summary(result, rules: LockedRules, history, manifest_sha: str | None) -> str:
     """Aggregates only: no strikes, no prices, no per-trade rows, so it can be published."""
+    if not rules.locked:
+        raise ValueError("only a locked, registered rule set can be published; lock it with `optarb lock-rules`")
     done = [t for t in result.trades if t.pnl is not None]
     flags = stress_flags(done, history, rules.stress_drop, rules.stress_days)
     groups = {
@@ -217,7 +307,10 @@ def public_summary(result, rules: LockedRules, history, manifest_sha: str | None
     lines = [
         "# Real-chain test: public summary",
         "",
-        f"Rules locked on {rules.locked_on}, SHA-256 `{rules.sha256}` (see docs/PREREGISTRATION.md).",
+        f"Rule set: `{rules.path}`, locked on {rules.locked_on}, SHA-256 `{rules.sha256}` (see "
+        "docs/PREREGISTRATION.md).",
+        f"Exits: {rules.describe()}.",
+        f"Out of sample: only snapshots taken on or after {rules.locked_on}.",
         f"Data: manifest SHA-256 `{manifest_sha}`." if manifest_sha else "Data: no manifest given.",
         f"Snapshots seen: {result.entry_days_seen} entry days, {result.entry_days_with_pass} with a passing trade.",
         "",
@@ -230,7 +323,7 @@ def public_summary(result, rules: LockedRules, history, manifest_sha: str | None
                      f"{fmt(s['win rate'], 'pct')} | {fmt(s['worst $'], 'usd')} |")  # fmt: skip
     s = _stats(groups["All out-of-sample trades"])
     passed = s["settled trades"] >= 30 and (s["mean P&L $"] or 0) > 0 and (s["t-stat"] or 0) >= 2
-    lines += ["", f"Pass rule, fixed in advance: {json.loads(RULES.read_text())['pass_if']}.",
+    lines += ["", f"Pass rule, fixed in advance: {rules.pass_if}.",
               f"Result: **{'pass' if passed else 'not passed yet'}**.", ""]  # fmt: skip
     return "\n".join(lines)
 

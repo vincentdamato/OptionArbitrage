@@ -33,7 +33,30 @@ so any change to the rules shows up as a dated commit to both files.
 - To check a result: the owner runs `optarb manifest --verify` against the published manifest, then
   `optarb realtest --history <closes.csv>`, which re-checks every file hash and the rules hash before it runs.
 
-## Changing the rules
+## Changing the exits
 
-Edit research/locked_rules.json, set a new `locked_on` date, put the new hash above, and commit both together.
-Only snapshots from the new date on count for the new rules.
+The default exits above stay as they are. To test other exits, lock them as a new rule set rather than
+editing this one:
+
+```
+optarb lock-rules tp60-stop3 --take-profit 0.6 --stop-loss 3
+```
+
+That copies research/locked_rules.json, changes only the exits given (`--take-profit`, `--stop-loss`,
+`--exit-dte`, `--slippage`), writes research/rules/tp60-stop3.json dated today and adds its hash to the list
+below. Commit both files together: the commit date is the public proof of when the set was fixed.
+
+- A new set is dated the day it is locked and counts only snapshots from that day on, so it is never tested
+  on recordings that were already in hand when it was chosen.
+- A locked set is never edited. Lock a new name to change anything.
+- `optarb realtest --rules research/rules/tp60-stop3.json --history closes.csv` runs a set. The public
+  summary names the set, its lock date, its hash and its exits.
+- `optarb realtest --take-profit 0.7 ...` with no lock is an exploratory run: it writes the private report
+  only, never a public summary.
+
+## Registered rule sets
+
+`optarb lock-rules` adds a line here for each new set. `realtest` refuses a set whose hash isn't listed.
+
+- `default`, locked 2026-11-30: take profit 50% of max gain, stop 2x the credit, close with 1 day(s) left,
+  slippage 0.5. Its hash is the one at the top of this page.

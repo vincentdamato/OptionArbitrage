@@ -157,6 +157,10 @@ gets published is aggregates and fingerprints:
   after the lock date with fills beyond the real bid and ask, splits out stress windows, and writes
   `docs/results/real_chain/summary.md` (aggregates only). The per-trade report, with strikes and prices,
   stays in `reports/realtest`.
+- Default exits: take profit at 50% of max gain, stop at 2x the credit, close with 1 day left, slippage 0.5.
+  To use your own, lock them first with `optarb lock-rules <name> --take-profit 0.6 --stop-loss 3`, which
+  makes a new dated rule set with its own hash; it counts only recordings from that day on. Exit flags on
+  `realtest` without a lock give a private, exploratory run and no public summary.
 
 ## Commands
 
@@ -172,6 +176,7 @@ gets published is aggregates and fingerprints:
 | `collect` | scheduled recording (`--due`, `--forever`, `--plan`) |
 | `check-data` | data-quality and schedule checks on a snapshot folder |
 | `manifest`, `realtest` | fingerprints of your recordings, and the locked real-chain test |
+| `lock-rules` | lock your own exits as a new dated rule set with its own hash |
 | `guard` | fail if raw market data or a file over 1 MB is tracked in git |
 | `import-vendor` | load end-of-day option files you already have (ORATS or Cboe DataShop layout) |
 | `history` | daily bars from Schwab to CSV |
@@ -214,7 +219,7 @@ optarb/
   providers/       Schwab (read-only), recorded-JSON replay, synthetic
 deploy/            cron, systemd, launchd and env-file examples for the collector
 docs/              EVIDENCE, DATA, RECORDING, PRICING, PREREGISTRATION, ARBITRAGE, examples/, results/
-research/          locked_rules.json, the real-chain test settings fixed in advance
+research/          locked_rules.json (default rule set) and rules/ (exit sets you lock)
 tests/             pytest suite, run in CI on Python 3.11, 3.12 and 3.13
 app.py             Streamlit dashboard for the arbitrage checks (pip install -e ".[app]")
 ```

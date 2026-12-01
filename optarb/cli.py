@@ -488,6 +488,38 @@ def cmd_manifest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _repo_path(path: str) -> Path:
+    """A path as given, or the same path inside the repo when run from another directory."""
+    from optarb.integrity import ROOT
+
+    return Path(path) if Path(path).exists() or Path(path).is_absolute() else ROOT / path
+
+
+def _exit_overrides(args: argparse.Namespace) -> dict:
+    return {k: getattr(args, k) for k in ("take_profit", "stop_loss", "exit_dte", "slippage")
+            if getattr(args, k, None) is not None}  # fmt: skip
+
+
+def cmd_lock_rules(args: argparse.Namespace) -> int:
+    from optarb.integrity import lock_rules
+
+    exits = _exit_overrides(args)
+    args.base = _repo_path(args.base)
+    if not exits:
+        print("give at least one of --take-profit, --stop-loss, --exit-dte, --slippage")
+        return 2
+    try:
+        rules = lock_rules(args.name, exits, base=args.base)
+    except (ValueError, FileExistsError) as e:
+        print(e)
+        return 2
+    print(f"locked {rules.path} on {rules.locked_on}: {rules.describe()}")
+    print(f"SHA-256 {rules.sha256}, registered in docs/PREREGISTRATION.md")
+    print("commit both files now; the git commit date is the public proof of when it was fixed")
+    print(f"it counts only recordings from {rules.locked_on} on: `optarb realtest --rules {rules.path} ...`")
+    return 0
+
+
 def cmd_realtest(args: argparse.Namespace) -> int:
     import json
 
@@ -496,10 +528,18 @@ def cmd_realtest(args: argparse.Namespace) -> int:
     from optarb.integrity import load_rules, public_summary, registered_hash, verify_manifest
     from optarb.store import SnapshotStore
 
-    rules = load_rules()
-    if registered_hash() != rules.sha256:
-        print("research/locked_rules.json does not match the hash in docs/PREREGISTRATION.md: re-lock it there first")
+    rules = load_rules(_repo_path(args.rules))
+    if registered_hash(rules_path=rules.path) != rules.sha256:
+        print(f"{rules.path} does not match the hash in docs/PREREGISTRATION.md: re-lock it there first")
         return 2
+    exits = _exit_overrides(args)
+    if exits:
+        try:
+            rules = rules.with_exits(**exits)
+        except ValueError as e:
+            print(e)
+            return 2
+    print(f"rule set: {rules.path}, locked {rules.locked_on}; {rules.describe()}")
     manifest_sha = None
     if Path(args.manifest).is_file():
         manifest = json.loads(Path(args.manifest).read_text())
@@ -508,7 +548,11 @@ def cmd_realtest(args: argparse.Namespace) -> int:
             print(f"{len(problems)} recorded file(s) differ from {args.manifest}, e.g. {problems[0]}")
             return 2
         manifest_sha = manifest["sha256"]
-    chains = [c for c in SnapshotStore(args.store).chains(args.symbol) if c.asof.date() >= rules.locked_on]
+    try:
+        recorded = SnapshotStore(args.store).chains(args.symbol)
+    except FileNotFoundError:
+        recorded = []
+    chains = [c for c in recorded if c.asof.date() >= rules.locked_on]
     if not chains:
         print(
             f"no recorded chains on or after {rules.locked_on}: run `optarb start`, then leave `optarb collect` running"
@@ -517,6 +561,11 @@ def cmd_realtest(args: argparse.Namespace) -> int:
     history = load_csv(args.history)
     result = run(chains, history, rules.backtest_config())
     private = write_report(result, args.out, title="Real-chain test (private: holds per-trade prices)")
+    if not rules.locked:
+        print(f"private report: {private}")
+        print("exploratory run with changed exits: no public summary. To publish these exits, lock them first "
+              "with `optarb lock-rules`; they then count only recordings made from that day on.")  # fmt: skip
+        return 0
     public = Path(args.public)
     public.parent.mkdir(parents=True, exist_ok=True)
     public.write_text(public_summary(result, rules, history, manifest_sha))
@@ -862,8 +911,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verify", action="store_true", help="check the recordings still match the manifest")
     p.set_defaults(func=cmd_manifest)
 
+    exit_help = {
+        "take_profit": "close at this fraction of max gain (default set: 0.5)",
+        "stop_loss": "close at a loss of this multiple of the credit (default set: 2.0)",
+        "exit_dte": "close with this many calendar days left (default set: 1)",
+        "slippage": "fill this share of the half-spread beyond bid/ask (default set: 0.5)",
+    }
+
+    def exit_flags(parser):
+        for key, text in exit_help.items():
+            kind = int if key == "exit_dte" else float
+            parser.add_argument("--" + key.replace("_", "-"), type=kind, default=None, help=text)
+
+    p = sub.add_parser("lock-rules", help="lock your own exits as a new dated rule set with its own hash")
+    p.add_argument("name", help="lower-case name for the set, e.g. tp60-stop3")
+    p.add_argument("--base", default="research/locked_rules.json", help="rule set to copy everything else from")
+    exit_flags(p)
+    p.set_defaults(func=cmd_lock_rules)
+
     p = sub.add_parser("realtest", help="the locked real-chain test on your recordings; writes a public summary")
     p.add_argument("store", nargs="?", default="data/live")
+    p.add_argument("--rules", default="research/locked_rules.json", help="a registered rule set")
+    exit_flags(p)
     p.add_argument("--history", required=True, help="CSV of daily index closes, e.g. from `optarb history`")
     p.add_argument("--symbol", default=None)
     p.add_argument("--manifest", default="docs/results/real_chain/manifest.json")
