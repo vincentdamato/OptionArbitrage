@@ -1,0 +1,9 @@
+[Unit]
+Description=optarb: run the collector every 5 minutes (it skips closed days itself)
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=false
+
+[Install]
+WantedBy=timers.target

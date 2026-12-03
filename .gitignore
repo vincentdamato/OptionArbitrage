@@ -138,5 +138,19 @@ logs/
 # Streamlit
 .streamlit/secrets.toml
 
-# Schwab API tokens
-~/.schwab/
+# Per-user Schwab credentials and tokens: each user keeps their own in their home folder, never here.
+# (optarb also refuses to read or write them inside a checkout.)
+.schwab/
+*token*.json
+*.env
+.env.*
+optarb.env
+.optarb.env
+!deploy/optarb.env.example
+secrets.toml
+*.pem
+*.key
+# Study output and local data
+reports/
+# study output tables are regenerated; keep the reports, not the CSVs
+docs/results/**/*.csv

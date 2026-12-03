@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- macOS launchd agent: runs one collect pass every 5 minutes. Edit the paths, save to
+     ~/Library/LaunchAgents/com.optarb.collect.plist, then: launchctl load ~/Library/LaunchAgents/com.optarb.collect.plist
+     Put SCHWAB_API_KEY and SCHWAB_APP_SECRET in ~/.optarb.env (chmod 600). A sleeping Mac misses slots:
+     System Settings > Energy, "Prevent automatic sleeping", or use an always-on machine. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.optarb.collect</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string><string>-c</string>
+    <string>cd "$HOME/OptionArbitrage" &amp;&amp; set -a &amp;&amp; . "$HOME/.optarb.env" &amp;&amp; set +a &amp;&amp; .venv/bin/optarb collect --due</string>
+  </array>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardOutPath</key><string>/tmp/optarb-collect.log</string>
+  <key>StandardErrorPath</key><string>/tmp/optarb-collect.log</string>
+</dict>
+</plist>

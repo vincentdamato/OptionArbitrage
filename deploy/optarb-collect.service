@@ -1,0 +1,12 @@
+# systemd user service: one collect pass. Paired with optarb-collect.timer.
+# Copy both to ~/.config/systemd/user/, edit the paths, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now optarb-collect.timer
+#   loginctl enable-linger $USER     # keep user timers running when you're logged out
+[Unit]
+Description=optarb: record scheduled option-chain snapshots (market data only)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/OptionArbitrage
+EnvironmentFile=%h/.optarb.env
+ExecStart=%h/OptionArbitrage/.venv/bin/optarb collect --due

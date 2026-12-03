@@ -1,282 +1,244 @@
-# 📈 Options Arbitrage Scanner
+# optarb: a cost-aware options premium screener, with the research to check it
 
-A sophisticated quantitative options screener for detecting **mispricing opportunities** with real-time Schwab API integration, statistical analysis, and comprehensive backtesting.
+[![CI](https://github.com/vincentdamato/OptionArbitrage/actions/workflows/ci.yml/badge.svg)](https://github.com/vincentdamato/OptionArbitrage/actions/workflows/ci.yml)
 
-![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)
-![Streamlit](https://img.shields.io/badge/Streamlit-1.28+-red.svg)
-![License](https://img.shields.io/badge/License-MIT-green.svg)
+`optarb` looks for index option trades with positive expected value **after** the bid/ask spread and
+commissions, and then tests whether that expected value was real. It is a read-only research tool: it reads
+market data and never connects to an account or places an order.
 
-## 🎯 Features
+- **Screen** (`edge`): defined-risk SPX and XSP spreads, condors and butterflies, each leg priced at the bid
+  or ask, scored by EV under a fat-tailed simulation of the index, kept only if the EV survives realized
+  vol coming in 25% above forecast and implied vol is at least 1.10 times the forecast.
+- **Test** (`backtest`, `iv-study`, `vrp-study`): walk forward over snapshots with entries, exits and
+  assignment; sell straddles at real implied vol and see whether "rich" IV paid; and, on 20 years of price
+  history, how rich IV has to be for short vol to break even.
+- **Free history** (`fetch-public`, `public-study`): 35 years of Cboe's free VIX and strategy-index files
+  and S&P 500 closes, to test the premium and the 1.10 gate through every crash since 1990. No account,
+  no fee.
+- **Record** (`collect`, `check-data`): scheduled snapshots of real SPX and XSP chains from your Schwab
+  login, three times a day, with a data checker. This is the forward feed for the real-chain test.
+- **No-arbitrage checks** (`scan`, `study`): the model-free bounds the project started with, and a study of
+  how often they really break. See [docs/ARBITRAGE.md](docs/ARBITRAGE.md).
 
-### Arbitrage Detection
-- **Put-Call Parity** violations with synthetic pricing
-- **Box Spread** arbitrage (risk-free rate arbitrage)
-- **Butterfly** mispricing detection
-- **Vertical Spread** arbitrage
-- **Calendar Spread** anomalies
-- **Volatility Skew** statistical arbitrage
+**Where the evidence stands.** On Cboe's free data, 1991 to 2026, selling 30-day S&P 500 vol at VIX
+earned about 0.24 of the premium per trade after an assumed spread (t 7.7 on 430 non-overlapping trades),
+and still about 0.15 with vol marked down 10% for skew. The 1.10 gate added a little, and it does not
+protect against a fast crash: entries it let into February 2020 lost several times their credit, which is
+why the screener only trades defined risk. The free data can't price the screener's own spreads, so the
+real-chain test runs forward on your recording. Details, sources and caveats:
+[docs/EVIDENCE.md](docs/EVIDENCE.md) and [docs/DATA.md](docs/DATA.md).
 
-### Real-Time Market Data
-- **Schwab API** integration for live options chains
-- Complete Greeks (Delta, Gamma, Theta, Vega, Rho)
-- Second-order Greeks (Vanna, Charm, Vomma)
-- IV surface analysis
+![Results: mean P&L per credit for the short S&P 500 straddle, 1991-2026, and max drawdown of Cboe's strategy indexes](docs/img/results.svg)
 
-### Statistical Analysis
-- Z-score based opportunity scoring
-- Monte Carlo simulations for P&L distribution
-- VaR and CVaR risk metrics
-- Volatility regime detection
-- IV term structure analysis
-- Put/Call skew quantification
+| Result (Cboe free data, Jan 1991 to Oct 2026) | At VIX | At 0.9 x VIX |
+|---|---|---|
+| Short 30-day straddle, mean P&L per $1 of credit, all 430 trades (t) | 0.235 (7.7) | 0.151 (4.6) |
+| Same, entries with IV at least 1.10 times forecast (t) | 0.245 (8.8) | 0.180 (4.0) |
+| Same, weakest five years, 2020 to 2024 (t) | 0.133 (1.5) | 0.038 (0.1) |
+| Worst single trade, in credits | -7.8 | -8.8 |
+| Gated entries opened mid-February to April 2020, in credits | -2.7 | -4.8 |
 
-### Backtesting Engine
-- Walk-forward optimization
-- Realistic transaction cost modeling
-- Slippage simulation
-- Comprehensive performance metrics (Sharpe, Sortino, Calmar)
-- Win rate analysis by strategy type
+| Cboe index | Annual return | Max drawdown |
+|---|---|---|
+| S&P 500 | 9.4% | -56.8% |
+| PUT (short put) | 9.2% | -37.1% |
+| CNDR (iron condor) | 5.3% | -19.8% |
+| BFLY (iron butterfly) | 3.6% | -54.9% |
 
-## 🚀 Quick Start
+The pricing layer (`optarb surface`) on a synthetic chain with a known 18% vol: the fitted ATM IV came back
+at 18.0 to 18.2% on all 9 expiries, raw SVI stayed inside the bid/ask on 95 to 100% of strikes, and both
+fits passed the calendar check. That is a test of the code, not a market result; see
+[docs/PRICING.md](docs/PRICING.md).
 
-### Installation
+Past results, and results on synthetic data, do not predict future returns. Read [Disclaimer](#disclaimer)
+before using any of this.
+
+## Try it in five minutes (no account needed)
 
 ```bash
-# Clone the repository
 git clone https://github.com/vincentdamato/OptionArbitrage.git
 cd OptionArbitrage
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+optarb demo          # about 3 minutes: synthetic market, screen, backtest with exits, IV study, data check
+pytest               # the test suite
 ```
 
-### Configuration
+`optarb demo` builds a synthetic market where implied vol is set at 1.25 times the true vol, so there is a
+known premium to find, and runs every stage on it. Everything it writes is labeled synthetic. Example
+output, from that run: [screen](docs/examples/edge.txt), [backtest](docs/examples/backtest.md),
+[IV study](docs/examples/iv-study.md), [data check](docs/examples/check-data.txt).
 
-Create a `.env` file with your Schwab API credentials:
+## The premium screener
 
-```env
-SCHWAB_API_KEY=your_api_key_here
-SCHWAB_APP_SECRET=your_app_secret_here
-SCHWAB_CALLBACK_URL=https://127.0.0.1:8182
-```
+For each expiry `optarb edge` builds put and call credit spreads, iron condors and iron butterflies,
+prices every leg at the bid or ask, and then:
 
-### Running the Dashboard
+1. forecasts vol to expiry from the index's own daily history before the snapshot date (EWMA by default;
+   HAR and trailing available);
+2. simulates the index at expiry by filtered historical simulation: real standardized returns, rescaled
+   to today's vol, with vol updating along the path, so fat tails and clustering come from the data;
+3. scores each trade: EV and P(profit) after commissions and fees, expected shortfall in the worst 5%, EV
+   again with realized vol 25% higher, and the share of the edge the spread and commissions eat;
+4. passes a trade only if EV is positive, stays positive under the stress, costs take under half the
+   edge, ATM IV is at least 1.10 times the forecast, and the loss is capped.
+
+Each candidate also shows the IV at its short strikes against the forecast, and each expiry its 25-delta
+skew, because a put spread sells skewed put vol, not ATM vol.
 
 ```bash
-streamlit run app.py
+optarb edge data/live/\$XSP/<snapshot>.parquet --history data/history/SPX.csv
 ```
 
-### Using the CLI
+American (equity and ETF) chains get early-assignment flags, and naked structures can be added with
+`--structures` but never pass.
+
+## Testing it
+
+| Command | Question | Data |
+|---|---|---|
+| `public-study` | Did VIX above the forecast earn the premium since 1990, and what happened in each crash? | Cboe's free VIX and strategy-index files, S&P 500 closes |
+| `vrp-study` | How rich must IV be, against the forecast, for short vol to break even? | price history only (S&P 500 bundled with `arch`, or your CSV) |
+| `iv-study` | When real IV was high against the forecast, did selling it pay? | option snapshots plus daily closes |
+| `backtest` | Did the screener's picks make what it predicted, after costs? | option snapshots plus daily closes |
 
 ```bash
-# Scan for opportunities
-python cli.py scan -s SPY QQQ AAPL NVDA
-
-# Analyze a specific symbol
-python cli.py analyze SPY --detailed
-
-# Run backtest
-python cli.py backtest -s 2024-01-01 -e 2024-12-01
-
-# Continuous monitoring
-python cli.py watch -i 60 --min-edge 50
+optarb vrp-study --out reports/vrp                                       # needs pip install -e ".[research]"
+optarb fetch-public && optarb public-study                               # free files, no account
+optarb iv-study data/live --symbol '$SPX' --history data/history/SPX.csv
+optarb backtest data/live --symbol '$SPX' --history data/history/SPX.csv \
+    --take-profit 0.5 --stop-loss 2 --exit-dte 1
 ```
 
-## 📊 Architecture
+The backtest takes the best passing trade on each entry day, sizes it to 2% of equity at max loss, and
+compares realized P&L with the EV the screener predicted. With exit rules it marks open trades on each
+later snapshot at the price they could be closed for (shorts bought back at the ask, longs sold at the
+bid, commissions again). On American chains it also treats an in-the-money short leg with almost no time
+value left as assigned. `iv-study` counts only non-overlapping trades in its t-stat, because daily
+30-day trades share most of their path.
 
-```
-OptionArbitrage/
-├── api/                    # Schwab API client
-│   └── schwab_client.py    # Real-time market data
-├── analysis/               # Quantitative analysis
-│   ├── greeks_engine.py    # Black-Scholes & Greeks
-│   └── statistical_analyzer.py  # Statistical methods
-├── strategies/             # Arbitrage detection
-│   └── arbitrage_scanner.py  # Multi-strategy scanner
-├── backtesting/            # Strategy validation
-│   └── backtest_engine.py  # Walk-forward backtesting
-├── core/                   # Orchestration
-│   └── orchestrator.py     # Main coordinator
-├── utils/                  # Utilities
-│   └── helpers.py          # Helper functions
-├── config/                 # Configuration
-│   └── settings.py         # Pydantic settings
-├── app.py                  # Streamlit dashboard
-└── cli.py                  # Command-line interface
-```
+## Getting real data
 
-## 🔬 Arbitrage Types Explained
+**Record it.** `optarb collect` snapshots XSP and SPX at 10:00, 12:30 and 15:45 New York on every
+trading day, from a cron job, a systemd timer, a launchd agent or a terminal. `optarb check-data` then
+flags crossed, delayed, stale or narrow chains, broken parity, and missed slots. Full setup, including
+the Schwab developer app and the weekly sign-in: [docs/RECORDING.md](docs/RECORDING.md).
 
-### 1. Put-Call Parity (Risk-Free)
-Exploits pricing inconsistencies between calls, puts, and the underlying stock.
+Each user signs in with their own Schwab developer account and app. The repo ships no keys or tokens, the
+Schwab commands refuse to run without the user's own `SCHWAB_API_KEY` and `SCHWAB_APP_SECRET`, and the token
+stays in that user's home folder with 600 permissions. Anyone you share the code with signs up for their own
+at [developer.schwab.com](https://developer.schwab.com).
 
-**Formula:** `C - P = S - K * e^(-rT)`
-
-When violated:
-- **Conversion**: Sell call + Buy put + Buy stock
-- **Reversal**: Buy call + Sell put + Short stock
-
-### 2. Box Spread (Risk-Free)
-Combines a bull call spread with a bear put spread to lock in risk-free profit.
-
-**Value at expiration:** `K₂ - K₁`
-**Present value:** `(K₂ - K₁) * e^(-rT)`
-
-### 3. Butterfly Spread
-Exploits mispricing in three-strike combinations. A properly priced butterfly should never have negative value.
-
-### 4. Volatility Skew (Statistical)
-Identifies options with implied volatility significantly deviating from the surface norm (z-score > 2).
-
-## ⚙️ Configuration Options
-
-### Scan Parameters
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `min_edge_pct` | 0.5% | Minimum profit edge to flag |
-| `commission_per_contract` | $0.65 | Trading commission |
-| `slippage_pct` | 0.05% | Expected slippage |
-| `min_open_interest` | 100 | Minimum OI filter |
-| `min_volume` | 50 | Minimum volume filter |
-| `max_bid_ask_spread_pct` | 5% | Max spread filter |
-
-### Risk Parameters
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `max_position_size` | 10 | Max contracts per trade |
-| `max_delta_exposure` | 0.10 | Max absolute delta |
-| `max_total_exposure` | $10,000 | Max capital at risk |
-| `daily_loss_limit` | $2,000 | Max daily loss |
-
-## 📈 Greeks Calculation
-
-The platform calculates comprehensive Greeks:
-
-### First-Order Greeks
-- **Delta (Δ)**: Rate of change of option price with underlying
-- **Gamma (Γ)**: Rate of change of delta
-- **Theta (Θ)**: Time decay (daily)
-- **Vega (ν)**: Sensitivity to volatility
-- **Rho (ρ)**: Sensitivity to interest rates
-
-### Second-Order Greeks
-- **Vanna**: d(Delta)/d(Vol) - delta's sensitivity to volatility
-- **Charm**: d(Delta)/d(Time) - delta decay
-- **Vomma**: d(Vega)/d(Vol) - vega convexity
-- **Speed**: d(Gamma)/d(Spot) - gamma's sensitivity to price
-
-## 🧪 Backtesting
-
-The backtesting engine includes:
-
-- **Walk-Forward Optimization**: Prevents overfitting
-- **Realistic Costs**: Commission and slippage modeling
-- **Monte Carlo**: P&L distribution simulation
-- **Risk Metrics**: VaR, CVaR, max drawdown
-
-```python
-from backtesting import BacktestEngine
-
-engine = BacktestEngine(
-    initial_capital=100000,
-    commission_per_contract=0.65,
-    slippage_model="proportional"
-)
-
-result = engine.run_arbitrage_backtest(opportunities)
-print(engine.generate_performance_report(result))
+```bash
+pip install -e ".[schwab]"
+optarb doctor
+optarb collect --plan
+optarb collect --due            # what cron runs every 5 minutes
+optarb check-data data/live
 ```
 
-## 📚 API Reference
+**Download the free history.** `optarb fetch-public` saves Cboe's daily VIX, VIX9D, VIX3M, VVIX, SKEW,
+SPX and strategy-index files (PUT, WPUT, BXM, BXMD, CNDR, BFLY, CLL, PPUT), with FRED as a fallback for
+VIX and the S&P 500. `optarb public-study` runs the history test on them. The same test runs on GitHub's
+runners from `.github/workflows/public-study.yml`. What the free files can and can't test, and what their
+terms allow: [docs/DATA.md](docs/DATA.md).
 
-### SchwabClient
+**Keep the real data private, and still let people check the results.** Schwab's terms bar
+redistributing its market data, so recordings stay on your machine (`data/` and `reports/` are in
+`.gitignore`) and `optarb guard`, run in CI, fails if anything that looks like a recording is committed. What
+gets published is aggregates and fingerprints:
 
-```python
-from api import SchwabClient
+- `optarb manifest` writes a SHA-256 and row count for every recorded file, with no prices, to
+  `docs/results/real_chain/manifest.json`. `optarb manifest --verify` proves later runs used the same files.
+- The real-chain test's settings were locked on 2026-11-30, before any recorded chain was tested, with a pass
+  rule fixed in advance: [docs/PREREGISTRATION.md](docs/PREREGISTRATION.md).
+- `optarb realtest --history closes.csv` checks the rules hash and the manifest, tests only snapshots taken
+  after the lock date with fills beyond the real bid and ask, splits out stress windows, and writes
+  `docs/results/real_chain/summary.md` (aggregates only). The per-trade report, with strikes and prices,
+  stays in `reports/realtest`.
+- Default exits: take profit at 50% of max gain, stop at 2x the credit, close with 1 day left, slippage 0.5.
+  To use your own, lock them first with `optarb lock-rules <name> --take-profit 0.6 --stop-loss 3`, which
+  makes a new dated rule set with its own hash; it counts only recordings from that day on. Exit flags on
+  `realtest` without a lock give a private, exploratory run and no public summary.
 
-client = SchwabClient(
-    api_key="your_key",
-    app_secret="your_secret"
-)
+## Commands
 
-# Get options chain
-chain = client.get_option_chain(
-    symbol="SPY",
-    min_dte=1,
-    max_dte=60
-)
+| Command | Does |
+|---|---|
+| `demo` | everything end to end on a synthetic market |
+| `edge` | rank premium trades on one snapshot by EV after costs |
+| `backtest` | walk-forward test of the screener, with optional exits and assignment |
+| `iv-study` | ATM straddles at real IV, grouped by IV / forecast |
+| `vrp-study` | break-even vol premium from price history |
+| `fetch-public` | download Cboe's free VIX, SPX and strategy-index files (FRED as fallback) |
+| `public-study` | the history test on those files: premium, gate, five-year periods, crashes |
+| `collect` | scheduled recording (`--due`, `--forever`, `--plan`) |
+| `check-data` | data-quality and schedule checks on a snapshot folder |
+| `manifest`, `realtest` | fingerprints of your recordings, and the locked real-chain test |
+| `lock-rules` | lock your own exits as a new dated rule set with its own hash |
+| `guard` | fail if raw market data or a file over 1 MB is tracked in git |
+| `import-vendor` | load end-of-day option files you already have (ORATS or Cboe DataShop layout) |
+| `history` | daily bars from Schwab to CSV |
+| `start` | first Schwab run: your own key and secret, the sign-in, one snapshot, the scheduler line |
+| `surface` | arbitrage-free vol surface (SVI per expiry, SSVI overall) on one snapshot: [docs/PRICING.md](docs/PRICING.md) |
+| `doctor` | Schwab setup check, without printing any secret |
+| `record`, `session` | ad hoc recording, and recording plus the arbitrage study |
+| `scan`, `forwards`, `greeks`, `study` | no-arbitrage checks, implied forwards, IV and Greeks, the arbitrage study |
+| `simulate-market`, `simulate`, `sample` | synthetic data for tests and demos |
 
-# Get real-time quote
-quote = client.get_quote("SPY")
+`optarb <command> --help` lists every option.
+
+## Layout
+
+```
+optarb/
+  strategies.py    premium structures, skew, cost-aware EV scoring and the screen
+  forecast.py      EWMA, HAR and trailing vol forecasts
+  distribution.py  filtered historical simulation of the price at expiry
+  backtest.py      walk-forward backtest with exits and early assignment
+  iv_study.py      straddles at real IV, grouped by IV / forecast
+  vrp_study.py     break-even vol premium on price history
+  public.py        free Cboe and FRED files, and the history test on them
+  collect.py       scheduled recording: slots, retries, log, history pull
+  datacheck.py     snapshot and schedule checks
+  tradingcal.py    NYSE holidays and early closes, no data file needed
+  vendors.py       importer for end-of-day option files you already have
+  simmarket.py     synthetic GARCH market with a known vol premium
+  arbitrage.py     the no-arbitrage checks, executable pricing, costs
+  forwards.py      implied forward and discount factor per expiry
+  surface.py       SVI and SSVI vol surface with butterfly and calendar checks, ATM skew, 25d risk reversal
+  credentials.py   each user's own Schwab key, secret and token, kept out of the repo
+  integrity.py     raw-data guard, data manifest, locked rules and the real-chain test summary
+  setup_run.py     `optarb start`, the one-command first run
+  pricing.py       BSM, Black-76, CRR American, Greeks, implied vol
+  greeks.py        IV and Greeks per quote, surface summary, vendor comparison
+  study.py         the arbitrage study and report
+  models.py, snapshot.py, store.py, history.py, smile.py, volatility.py
+  cli.py           the optarb command line
+  providers/       Schwab (read-only), recorded-JSON replay, synthetic
+deploy/            cron, systemd, launchd and env-file examples for the collector
+docs/              EVIDENCE, DATA, RECORDING, PRICING, PREREGISTRATION, ARBITRAGE, examples/, results/
+research/          locked_rules.json (default rule set) and rules/ (exit sets you lock)
+tests/             pytest suite, run in CI on Python 3.11, 3.12 and 3.13
+app.py             Streamlit dashboard for the arbitrage checks (pip install -e ".[app]")
 ```
 
-### ArbitrageScanner
+## Disclaimer
 
-```python
-from strategies import ArbitrageScanner
+- **Not investment advice.** optarb is research and education software. Nothing in this repository is a
+  recommendation to buy or sell any security or option, and the authors are not acting as your adviser.
+- **Read-only.** It reads market data and never connects to a brokerage account, places an order or moves
+  money. Any trade you make is your own decision, made elsewhere.
+- **Results don't predict returns.** The studies use historical and synthetic data, assumed spreads and
+  simplified fills. Real fills, skew, margin and taxes can make a trade that tested well lose money.
+  Short-volatility trades make small gains most months and can lose many months of gains in one; a
+  defined-risk spread caps the loss per trade, not the number of trades that can lose together.
+- **Your data, your terms.** Each user brings their own Schwab developer account and is responsible for
+  following Schwab's API terms and the terms of any data source they use. The repository ships no keys
+  and no licensed data.
+- **No warranty.** The software is provided as is, under the MIT license; see [LICENSE](LICENSE).
 
-scanner = ArbitrageScanner(
-    min_edge_pct=0.5,
-    commission_per_contract=0.65
-)
+## License
 
-opportunities = scanner.scan_chain(chain)
-```
-
-### GreeksCalculator
-
-```python
-from analysis import GreeksCalculator
-
-calc = GreeksCalculator()
-
-# Calculate all Greeks
-greeks = calc.calculate_all_greeks(
-    S=100,      # Spot price
-    K=100,      # Strike
-    T=0.25,     # Time to exp (years)
-    r=0.05,     # Risk-free rate
-    sigma=0.20, # Volatility
-    option_type="call"
-)
-
-# Calculate implied volatility
-iv = calc.implied_volatility(
-    market_price=5.50,
-    S=100, K=100, T=0.25, r=0.05
-)
-```
-
-## 🛡️ Risk Management
-
-The platform enforces multiple risk controls:
-
-1. **Position Limits**: Maximum contracts per position
-2. **Delta Limits**: Maximum directional exposure
-3. **Daily Loss Limits**: Automatic halt on excessive losses
-4. **Liquidity Filters**: Minimum volume/OI requirements
-5. **Spread Filters**: Maximum bid-ask spread
-
-## 🤝 Contributing
-
-Contributions are welcome! Please read our contributing guidelines and submit pull requests.
-
-## ⚠️ Disclaimer
-
-This software is for educational and research purposes only. Options trading involves significant risk of loss. Past performance does not guarantee future results. Always conduct your own analysis and consult with a qualified financial advisor before trading.
-
-## 📄 License
-
-MIT License - see [LICENSE](LICENSE) for details.
-
-## 🙏 Acknowledgments
-
-- [schwab-py](https://github.com/alexgolec/schwab-py) for Schwab API wrapper
-- [QuantLib](https://www.quantlib.org/) for options pricing reference
-- [Streamlit](https://streamlit.io/) for the dashboard framework
+MIT. See [LICENSE](LICENSE).
