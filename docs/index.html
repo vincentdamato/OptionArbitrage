@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OptionArbitrage: a cost-aware options premium screener</title>
+<meta name="description" content="Finds S&amp;P 500 index option trades that still pay after the bid/ask spread, and tests whether that edge was real on 35 years of free Cboe data and locked, forward-recorded chains. Read-only; never places orders.">
+<style>
+  :root {
+    --bg: #ffffff; --panel: #f6f7f9; --text: #1f2937; --muted: #5b6472; --line: #e3e6ea;
+    --accent: #1d4ed8; --good: #15803d; --bad: #b91c1c; --code-bg: #0f172a; --code-text: #e2e8f0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0d1117; --panel: #161b22; --text: #e6edf3; --muted: #9aa4b2; --line: #2a313b;
+      --accent: #6ea8fe; --good: #4ade80; --bad: #f87171; --code-bg: #010409; --code-text: #e6edf3;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 0 16px 64px; }
+  header { padding: 56px 0 24px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 12px; }
+  h2 { font-size: 1.35rem; margin: 48px 0 12px; }
+  h3 { font-size: 1.05rem; margin: 0 0 6px; }
+  p { margin: 0 0 12px; }
+  a { color: var(--accent); }
+  .lead { font-size: 1.15rem; color: var(--muted); max-width: 680px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+  .btn { display: inline-block; padding: 9px 16px; border-radius: 8px; text-decoration: none;
+         border: 1px solid var(--line); color: var(--text); background: var(--panel); font-weight: 600; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card p { color: var(--muted); margin: 0; font-size: 0.95rem; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 16px 0; }
+  .stat { border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .stat b { display: block; font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 0.9rem; }
+  .neg { color: var(--bad); }
+  .pos { color: var(--good); }
+  figure { margin: 16px 0; }
+  figure img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+  figcaption { color: var(--muted); font-size: 0.9rem; margin-top: 6px; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  ol.steps { padding-left: 20px; }
+  ol.steps li { margin-bottom: 14px; }
+  pre { background: var(--code-bg); color: var(--code-text); padding: 14px 16px; border-radius: 8px;
+        overflow-x: auto; font-size: 0.88rem; line-height: 1.5; margin: 8px 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  p code, li code { background: var(--panel); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
+  .note { border-left: 3px solid var(--accent); background: var(--panel); padding: 12px 16px; border-radius: 0 8px 8px 0; }
+  ul.links { padding-left: 20px; }
+  footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.88rem; }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>OptionArbitrage</h1>
+  <p class="lead">Finds S&amp;P 500 index option trades that still make money after you pay the bid/ask spread,
+  and checks whether that edge was ever real. It reads market data from your own Schwab login and never
+  places an order.</p>
+  <div class="buttons">
+    <a class="btn primary" href="https://github.com/vincentdamato/OptionArbitrage">View the code on GitHub</a>
+    <a class="btn" href="#quick-start">Run it yourself</a>
+    <a class="btn" href="#results">See the results</a>
+  </div>
+</header>
+
+<h2>What it does</h2>
+<div class="cards">
+  <div class="card">
+    <h3>Screen</h3>
+    <p>Ranks SPX and XSP credit spreads, iron condors and butterflies by expected value after the spread and
+    commissions. Every leg is priced at the bid or the ask, never the midpoint.</p>
+  </div>
+  <div class="card">
+    <h3>Record</h3>
+    <p>Saves real option chains at 10:00, 12:30 and 15:45 New York on every trading day, so you build your
+    own history instead of buying it.</p>
+  </div>
+  <div class="card">
+    <h3>Check</h3>
+    <p>Tests the idea on 35 years of free Cboe data, then on your own recordings under rules that were
+    locked before any recorded chain was tested.</p>
+  </div>
+</div>
+
+<h2 id="results">What the research found</h2>
+<p>On Cboe's free data from January 1991 to October 2026, selling 30-day S&amp;P 500 volatility at the VIX
+level earned about a quarter of the premium per trade after an assumed spread. The edge was real but
+uneven, and a fast crash could wipe out years of it in one trade.</p>
+
+<div class="stats">
+  <div class="stat"><b class="pos">0.235</b><span>mean P&amp;L per $1 of premium, 430 trades</span></div>
+  <div class="stat"><b>7.7</b><span>t-statistic on those trades</span></div>
+  <div class="stat"><b class="pos">0.151</b><span>same, with vol marked down 10% for skew</span></div>
+  <div class="stat"><b class="neg">&minus;7.8&times;</b><span>worst single trade, in credits</span></div>
+</div>
+
+<figure>
+  <img src="img/results.svg" alt="Mean P&amp;L per credit for the short 30-day S&amp;P 500 straddle, 1991 to 2026, and the maximum drawdown of Cboe's strategy indexes">
+  <figcaption>Short 30-day S&amp;P 500 straddle, 1991 to 2026, and how far Cboe's option strategy indexes fell at their worst.</figcaption>
+</figure>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Short 30-day straddle (Cboe free data)</th><th class="num">At VIX</th><th class="num">At 0.9 &times; VIX</th></tr></thead>
+  <tbody>
+    <tr><td>Mean P&amp;L per $1 of credit, all 430 trades (t)</td><td class="num">0.235 (7.7)</td><td class="num">0.151 (4.6)</td></tr>
+    <tr><td>Only when IV was at least 1.10&times; the forecast (t)</td><td class="num">0.245 (8.8)</td><td class="num">0.180 (4.0)</td></tr>
+    <tr><td>Weakest five years, 2020 to 2024 (t)</td><td class="num">0.133 (1.5)</td><td class="num">0.038 (0.1)</td></tr>
+    <tr><td>Worst single trade, in credits</td><td class="num neg">&minus;7.8</td><td class="num neg">&minus;8.8</td></tr>
+    <tr><td>Gated entries, mid-February to April 2020, in credits</td><td class="num neg">&minus;2.7</td><td class="num neg">&minus;4.8</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p class="note">That crash risk is why the screener only takes defined-risk trades. The free data can't
+price the screener's own spreads, so the real-chain test runs forward on recorded Schwab chains, with its
+rules and pass mark (mean P&amp;L above zero, t of at least 2, at least 30 trades) fixed in advance.</p>
+
+<h2>How a trade gets picked</h2>
+<ol class="steps">
+  <li><b>Forecast.</b> Estimates volatility to expiry from the index's own daily history up to that day.</li>
+  <li><b>Simulate.</b> Draws 20,000 paths from real past returns, rescaled to today's volatility, so
+  fat tails and calm-then-crash clustering come from the data, not an assumption.</li>
+  <li><b>Score.</b> Works out expected value and chance of profit after costs, the average loss in the
+  worst 5% of outcomes, and the expected value again with volatility 25% higher than forecast.</li>
+  <li><b>Filter.</b> Keeps a trade only if it still pays under that stress, costs take under half the edge,
+  implied vol is at least 1.10&times; the forecast, and the loss is capped.</li>
+</ol>
+
+<h2 id="quick-start">Run it yourself</h2>
+<p>You need Python 3.11 or newer and a free
+<a href="https://github.com/vincentdamato/OptionArbitrage/blob/main/docs/RECORDING.md#1-check-the-schwab-developer-app">Schwab developer app</a>
+with Market Data access. Everyone uses their own login; the code ships no keys.</p>
+<pre><code>git clone https://github.com/vincentdamato/OptionArbitrage.git
+cd OptionArbitrage
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[schwab]"
+
+optarb start                       # sign in once, record your first chain
+optarb collect --forever           # keep recording three times a day
+optarb edge                        # today's best trades from your newest chain</code></pre>
+<p>Schwab's sign-in lasts 7 days, so run <code>optarb start</code> again once a week. No account yet?
+<code>optarb demo</code> runs every step on a made-up market in about 3 minutes.</p>
+
+<h2>Read more</h2>
+<ul class="links">
+  <li><a href="https://github.com/vincentdamato/OptionArbitrage/blob/main/docs/EVIDENCE.md">The evidence</a>: what the research supports, what is judgment, and what is untested.</li>
+  <li><a href="https://github.com/vincentdamato/OptionArbitrage/blob/main/docs/PRICING.md">The pricing layer</a>: implied forwards, Black-76 implied vol, and an arbitrage-free SVI surface.</li>
+  <li><a href="https://github.com/vincentdamato/OptionArbitrage/blob/main/docs/PREREGISTRATION.md">The locked rules</a>: the real-chain test's settings, fixed before any data was tested.</li>
+  <li><a href="https://github.com/vincentdamato/OptionArbitrage/blob/main/docs/DATA.md">The data</a>: free sources, what they can and can't test, and how recordings stay private.</li>
+</ul>
+
+<footer>
+  <p><b>Not investment advice.</b> OptionArbitrage is research and education software. It reads market data
+  and never connects to a brokerage account, places an order or moves money. Past results do not predict
+  future returns; short-volatility trades can lose many months of gains at once.</p>
+  <p>MIT license. Built by Vincent Damato.</p>
+</footer>
+
+</main>
+</body>
+</html>

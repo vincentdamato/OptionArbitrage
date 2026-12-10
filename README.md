@@ -1,26 +1,65 @@
-# optarb: a cost-aware options premium screener, with the research to check it
+# OptionArbitrage
 
 [![CI](https://github.com/vincentdamato/OptionArbitrage/actions/workflows/ci.yml/badge.svg)](https://github.com/vincentdamato/OptionArbitrage/actions/workflows/ci.yml)
 
-`optarb` looks for index option trades with positive expected value **after** the bid/ask spread and
-commissions, and then tests whether that expected value was real. It is a read-only research tool: it reads
-market data and never connects to an account or places an order.
+**It finds S&P 500 index option trades that still make money after you pay the bid/ask spread, and it
+checks whether that edge was ever real.** It reads market data from your own Schwab login and never places
+an order.
 
-- **Screen** (`edge`): defined-risk SPX and XSP spreads, condors and butterflies, each leg priced at the bid
-  or ask, scored by EV under a fat-tailed simulation of the index, kept only if the EV survives realized
-  vol coming in 25% above forecast and implied vol is at least 1.10 times the forecast.
-- **Test** (`backtest`, `iv-study`, `vrp-study`): walk forward over snapshots with entries, exits and
-  assignment; sell straddles at real implied vol and see whether "rich" IV paid; and, on 20 years of price
-  history, how rich IV has to be for short vol to break even.
-- **Free history** (`fetch-public`, `public-study`): 35 years of Cboe's free VIX and strategy-index files
-  and S&P 500 closes, to test the premium and the 1.10 gate through every crash since 1990. No account,
-  no fee.
-- **Record** (`collect`, `check-data`): scheduled snapshots of real SPX and XSP chains from your Schwab
-  login, three times a day, with a data checker. This is the forward feed for the real-chain test.
-- **No-arbitrage checks** (`scan`, `study`): the model-free bounds the project started with, and a study of
-  how often they really break. See [docs/ARBITRAGE.md](docs/ARBITRAGE.md).
+- **Screen:** ranks SPX and XSP credit spreads, iron condors and butterflies by expected value after costs.
+- **Record:** saves real option chains three times a day, so you build your own history.
+- **Check:** tests the idea on 35 years of free Cboe data, and on your recordings under rules locked in advance.
 
-**Where the evidence stands.** On Cboe's free data, 1991 to 2026, selling 30-day S&P 500 vol at VIX
+## Quick start
+
+You need Python 3.11 or newer and a free Schwab developer app with Market Data access
+([how to set one up](docs/RECORDING.md#1-check-the-schwab-developer-app), about 5 minutes).
+
+**1. Install** (copy and paste the whole block):
+
+```bash
+git clone https://github.com/vincentdamato/OptionArbitrage.git
+cd OptionArbitrage
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[schwab]"
+```
+
+**2. Sign in and record your first chain:**
+
+```bash
+optarb start
+```
+
+It asks for your App Key and Secret once (saved only on your computer), opens Schwab's sign-in page, and
+records one XSP chain. After you approve, a certificate warning on `127.0.0.1` is normal.
+
+**3. Leave it recording:**
+
+```bash
+optarb collect --forever
+```
+
+It saves SPX and XSP chains at 10:00, 12:30 and 15:45 New York on trading days. Keep the computer awake.
+To run it in the background instead, use the scheduler line `optarb start` prints.
+
+**4. See today's best trades:**
+
+```bash
+optarb edge
+```
+
+It uses your newest XSP chain and lists the trades that pass, with EV, chance of profit and worst case.
+
+**Every week:** Schwab's sign-in lasts 7 days. Run `optarb start` again (it only opens the browser when it
+needs to), then restart `optarb collect --forever`.
+
+**Just want to look first?** `pip install -e ".[dev]"` and `optarb demo` runs everything on a made-up
+market in about 3 minutes, with no account.
+
+## What the research found
+
+On Cboe's free data, 1991 to 2026, selling 30-day S&P 500 vol at VIX
 earned about 0.24 of the premium per trade after an assumed spread (t 7.7 on 430 non-overlapping trades),
 and still about 0.15 with vol marked down 10% for skew. The 1.10 gate added a little, and it does not
 protect against a fast crash: entries it let into February 2020 lost several times their credit, which is
@@ -53,22 +92,11 @@ fits passed the calendar check. That is a test of the code, not a market result;
 Past results, and results on synthetic data, do not predict future returns. Read [Disclaimer](#disclaimer)
 before using any of this.
 
-## Try it in five minutes (no account needed)
+## How it works
 
-```bash
-git clone https://github.com/vincentdamato/OptionArbitrage.git
-cd OptionArbitrage
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-
-optarb demo          # about 3 minutes: synthetic market, screen, backtest with exits, IV study, data check
-pytest               # the test suite
-```
-
-`optarb demo` builds a synthetic market where implied vol is set at 1.25 times the true vol, so there is a
-known premium to find, and runs every stage on it. Everything it writes is labeled synthetic. Example
-output, from that run: [screen](docs/examples/edge.txt), [backtest](docs/examples/backtest.md),
-[IV study](docs/examples/iv-study.md), [data check](docs/examples/check-data.txt).
+Everything below is detail. The short version: [what each command does](#commands),
+[how the screener scores a trade](#the-premium-screener), [how the tests work](#testing-it), and
+[how your data stays private](#getting-real-data).
 
 ## The premium screener
 
@@ -88,7 +116,8 @@ Each candidate also shows the IV at its short strikes against the forecast, and 
 skew, because a put spread sells skewed put vol, not ATM vol.
 
 ```bash
-optarb edge data/live/\$XSP/<snapshot>.parquet --history data/history/SPX.csv
+optarb edge                                           # newest XSP chain you recorded
+optarb edge data/live/\$SPX --history my_closes.csv   # newest SPX chain, your own closes
 ```
 
 American (equity and ETF) chains get early-assignment flags, and naked structures can be added with
@@ -167,7 +196,7 @@ gets published is aggregates and fingerprints:
 | Command | Does |
 |---|---|
 | `demo` | everything end to end on a synthetic market |
-| `edge` | rank premium trades on one snapshot by EV after costs |
+| `edge` | rank premium trades on your newest chain (or one you name) by EV after costs |
 | `backtest` | walk-forward test of the screener, with optional exits and assignment |
 | `iv-study` | ATM straddles at real IV, grouped by IV / forecast |
 | `vrp-study` | break-even vol premium from price history |
@@ -180,7 +209,7 @@ gets published is aggregates and fingerprints:
 | `guard` | fail if raw market data or a file over 1 MB is tracked in git |
 | `import-vendor` | load end-of-day option files you already have (ORATS or Cboe DataShop layout) |
 | `history` | daily bars from Schwab to CSV |
-| `start` | first Schwab run: your own key and secret, the sign-in, one snapshot, the scheduler line |
+| `start` | first Schwab run, and the weekly re-sign-in: your own key and secret, the sign-in, one snapshot, the scheduler line |
 | `surface` | arbitrage-free vol surface (SVI per expiry, SSVI overall) on one snapshot: [docs/PRICING.md](docs/PRICING.md) |
 | `doctor` | Schwab setup check, without printing any secret |
 | `record`, `session` | ad hoc recording, and recording plus the arbitrage study |
@@ -218,7 +247,7 @@ optarb/
   cli.py           the optarb command line
   providers/       Schwab (read-only), recorded-JSON replay, synthetic
 deploy/            cron, systemd, launchd and env-file examples for the collector
-docs/              EVIDENCE, DATA, RECORDING, PRICING, PREREGISTRATION, ARBITRAGE, examples/, results/
+docs/              the project website (index.html), EVIDENCE, DATA, RECORDING, PRICING, PREREGISTRATION, ARBITRAGE, examples/, results/
 research/          locked_rules.json (default rule set) and rules/ (exit sets you lock)
 tests/             pytest suite, run in CI on Python 3.11, 3.12 and 3.13
 app.py             Streamlit dashboard for the arbitrage checks (pip install -e ".[app]")

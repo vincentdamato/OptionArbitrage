@@ -186,3 +186,35 @@ def test_break_even_is_near_one_on_a_random_walk():
     be = res.breakeven.set_index("offset (days)").loc["all"]
     assert 0.85 < float(be["vs ewma"]) < 1.15
     assert 0.85 < float(be["vs har"]) < 1.15
+
+
+def test_edge_picks_newest_snapshot_in_a_folder(tmp_path):
+    from optarb.cli import _history_file, _latest_snapshot
+
+    folder = tmp_path / "$XSP"
+    folder.mkdir()
+    for stamp in ("20261201T150000Z", "20261203T150000Z", "20261202T150000Z"):
+        (folder / f"$XSP_{stamp}.parquet").write_bytes(b"")
+    assert _latest_snapshot(tmp_path).name == "$XSP_20261203T150000Z.parquet"
+    assert _latest_snapshot(folder / "$XSP_20261201T150000Z.parquet").name.endswith("20261201T150000Z.parquet")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(SystemExit, match="optarb start"):
+        _latest_snapshot(empty)
+    with pytest.raises(SystemExit, match="--history"):
+        _history_file(str(tmp_path / "missing.csv"))
+
+
+def test_edge_default_finds_recordings_from_start_or_collect(tmp_path, monkeypatch):
+    from optarb.cli import _latest_snapshot
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit, match="optarb start"):
+        _latest_snapshot(None)
+    (tmp_path / "data/recorded/$XSP").mkdir(parents=True)
+    (tmp_path / "data/recorded/$XSP/$XSP_20261204T150000Z.parquet").write_bytes(b"")
+    assert _latest_snapshot(None).name == "$XSP_20261204T150000Z.parquet"
+    (tmp_path / "data/live/$XSP").mkdir(parents=True)
+    (tmp_path / "data/live/$XSP/$XSP_20261205T150000Z.parquet").write_bytes(b"")
+    assert _latest_snapshot(None).name == "$XSP_20261205T150000Z.parquet"

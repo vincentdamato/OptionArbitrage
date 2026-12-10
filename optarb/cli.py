@@ -374,7 +374,9 @@ def _edge_config(args: argparse.Namespace):
 
 
 def _add_edge_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--history", required=True, help="CSV of daily bars: date, close[, open, high, low]")
+    p.add_argument("--history", default=None,
+                   help="CSV of daily bars: date, close[, open, high, low] (default data/history/SPX.csv, "
+                   "which `optarb collect` keeps up to date)")  # fmt: skip
     p.add_argument("--structures", default=None, help="comma list; default the defined-risk ones")
     p.add_argument("--min-dte", type=int, default=5)
     p.add_argument("--max-dte", type=int, default=60)
@@ -393,12 +395,44 @@ def _add_edge_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--drift", choices=["carry", "historical", "zero"], default="carry")
 
 
+DEFAULT_HISTORY = Path("data/history/SPX.csv")
+
+
+DEFAULT_SNAPSHOT_DIRS = (Path("data/live/$XSP"), Path("data/recorded/$XSP"))
+
+
+def _latest_snapshot(path: str | Path | None) -> Path:
+    """A snapshot file as given, or the newest one under a folder (file names end in a UTC timestamp). With
+    nothing given, the newest XSP snapshot that `optarb collect` or `optarb start` recorded."""
+    if path is not None and Path(path).is_file():
+        return Path(path)
+    if path is not None and not Path(path).exists():
+        raise SystemExit(f"optarb: {path} not found. Run `optarb start` first, or pass a snapshot file.")
+    folders = [Path(path)] if path is not None else [d for d in DEFAULT_SNAPSHOT_DIRS if d.is_dir()]
+    files = sorted((f for d in folders for f in d.rglob("*.parquet")), key=lambda f: f.name.rsplit("_", 1)[-1])
+    if not files:
+        where = path or " or ".join(str(d) for d in DEFAULT_SNAPSHOT_DIRS)
+        raise SystemExit(f"optarb: no snapshots in {where}. Run `optarb start` first, then leave `optarb collect` on.")
+    return files[-1]
+
+
+def _history_file(path: str | None) -> Path:
+    p = Path(path) if path else DEFAULT_HISTORY
+    if not p.exists():
+        raise SystemExit(
+            f"optarb: no daily closes at {p}. `optarb collect` writes it after the close; "
+            "or pass --history with any CSV of date, close."
+        )
+    return p
+
+
 def cmd_edge(args: argparse.Namespace) -> int:
     from optarb.history import before, load_csv
     from optarb.strategies import expiry_summary, screen, to_frame
 
-    chain = load(args.snapshot)
-    hist = before(load_csv(args.history), chain.asof)
+    snapshot = _latest_snapshot(args.snapshot)
+    chain = load(snapshot)
+    hist = before(load_csv(_history_file(args.history)), chain.asof)
     ranked = screen(chain, hist, _edge_config(args))
     print(
         f"{chain.symbol} {chain.asof:%Y-%m-%d %H:%M} UTC  source={chain.source}  history to {hist.index[-1]:%Y-%m-%d}"
@@ -455,7 +489,7 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         stop_loss=args.stop_loss,
         exit_dte=args.exit_dte,
     )
-    print(write_report(run(chains, load_csv(args.history), cfg), args.out))
+    print(write_report(run(chains, load_csv(_history_file(args.history)), cfg), args.out))
     return 0
 
 
@@ -881,7 +915,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_study)
 
     p = sub.add_parser("edge", help="rank premium trades on one snapshot by expected value after costs")
-    p.add_argument("snapshot")
+    p.add_argument("snapshot", nargs="?", default=None,
+                   help="a snapshot file, or a folder to use its newest one (default: the newest XSP snapshot "
+                   "you recorded)")  # fmt: skip
     p.add_argument("--top", type=int, default=15)
     p.add_argument("--csv", default=None, help="write every candidate here")
     _add_edge_args(p)
