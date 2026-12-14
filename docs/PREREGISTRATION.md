@@ -24,9 +24,9 @@ so any change to the rules shows up as a dated commit to both files.
 
 ## What is published, and what isn't
 
-- Published: [docs/results/real_chain/summary.md](results/real_chain/summary.md) (aggregates only) and
-  [docs/results/real_chain/manifest.json](results/real_chain/manifest.json) (a SHA-256 and row count for every
-  recorded file, with no prices).
+- Published: `docs/results/real_chain/summary.md` (aggregates only) and
+  `docs/results/real_chain/manifest.json` (a SHA-256 and row count for every recorded file, with no prices).
+  Neither exists yet: `optarb realtest` and `optarb manifest` write them once enough recordings have settled.
 - Kept private, on the recorder's own machine: the recorded chains, the raw Schwab responses and the
   per-trade report, which shows strikes and prices. Schwab's terms bar redistributing its market data, and
   `optarb guard` (run in CI) fails if anything that looks like a recording is committed.

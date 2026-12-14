@@ -271,3 +271,6 @@ app.py             Streamlit dashboard for the arbitrage checks (pip install -e 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+Built by Vincent Damato with help from Claude, an AI coding assistant, which wrote much of the code and
+documentation under his direction.
